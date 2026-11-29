@@ -79,9 +79,10 @@ const env = {
       try {
         const handle = await open(new URL(id, media));
         const range = options?.range;
-        return { body: range ? Readable.toWeb(handle.createReadStream({
-          start: range.offset, end: range.offset + range.length - 1,
-        })) : handle.readableWebStream() };
+        // createReadStream 会在结束时自动关闭文件句柄（readableWebStream 不会显式关闭）。
+        return { body: Readable.toWeb(handle.createReadStream(
+          range ? { start: range.offset, end: range.offset + range.length - 1 } : undefined,
+        )) };
       } catch (error) {
         if (error.code === 'ENOENT') return null;
         throw error;

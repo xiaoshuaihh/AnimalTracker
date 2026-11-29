@@ -748,6 +748,7 @@ function byteRange(header, size) {
 
 async function readMedia(request, env, path) {
   const viewer = request.headers.get('oai-authenticated-user-id') || '';
+  const key = path.slice(7);
   const incident = await env.DB.prepare('SELECT owner FROM observations WHERE photo = ? AND kind <> ?').bind(path, kinds[0]).first();
   let contentType = 'image/jpeg';
   if (incident) {
@@ -770,7 +771,6 @@ async function readMedia(request, env, path) {
       if (row && !row.thumb) processVideo(env, key);
     }
   }
-  const key = path.slice(7);
   const meta = await env.BUCKET.head(key);
   if (!meta) throw new RequestError(404, '找不到文件。');
   const size = meta.size;
