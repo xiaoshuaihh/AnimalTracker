@@ -40,6 +40,7 @@ The Chinese University of Hong Kong, Shenzhen
    其中 `WILDLIFE_HOST=0.0.0.0` 直接对外；更推荐 `127.0.0.1` + Nginx/Caddy 反代 HTTPS（需转发 `Host` 与 `X-Forwarded-Proto` 头）。`WILDLIFE_DEMO_DATA=0` 关闭内置的示例动物档案与示例观察（默认 1 开启）。
 3. 前台启动用 `npm start`；生产环境推荐 systemd：参考 `deploy/animaltracker.service` 修改路径与用户名后 `systemctl enable --now animaltracker`。
 4. 升级：先备份数据目录（`wildlife.sqlite*` 与 `images/`），`git pull` 后重启服务，数据库迁移（`migrations/*.sql`）自动按版本号执行，无需手工操作。
+5. 可选：安装 ffmpeg（`sudo apt install ffmpeg`）后，上传的视频会自动转码为 H.264/AAC 720p faststart（全浏览器流畅播放、拖动秒响应），并自动生成封面图；旧视频首次被查看时也会补做封面。未安装 ffmpeg 时自动跳过，功能不受影响（自托管默认开启，可在 `.env` 中设 `WILDLIFE_FFMPEG=0` 关闭）。
 
 ## English
 

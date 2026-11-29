@@ -231,6 +231,8 @@ async function record(request, env, incident = false) {
     if (winner.owner !== viewer || winner.kind !== kind) throw new RequestError(409, '该观察编号已使用，请重新打开表单。');
     return json({ id, animalId: winner.animal_id });
   }
+  // 视频上传成功后，后台转码为 H.264 faststart 并生成封面（需要服务器装有 ffmpeg）。
+  if (attachment?.type.startsWith('video/')) processVideo(env, mediaId);
   return json({ id, animalId }, 201);
 }
 
@@ -424,6 +426,76 @@ async function adminUsers(request, env) {
 }
 
 const mediaLimit = 25 * 1024 * 1024;
+
+// ===== 视频转码（可选，仅自托管）=====
+// 服务器装有 ffmpeg 且设置 WILDLIFE_FFMPEG=1 时：
+// 上传的视频自动转码为 H.264/AAC 720p faststart（全浏览器可流畅解码、秒开可拖动），
+// 并从视频中抽帧生成封面图；旧视频首次被查看时同样补做封面。
+// 未启用时回退到客户端截帧方案，不影响任何功能。
+let ffmpegReady = null;
+async function ffmpegAvailable(env) {
+  if (ffmpegReady !== null) return ffmpegReady;
+  ffmpegReady = false;
+  if (env.WILDLIFE_FFMPEG !== '1') return false;
+  try {
+    const { spawnSync } = await import('node:child_process');
+    const probe = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 5000 });
+    ffmpegReady = probe.status === 0;
+  } catch {
+    ffmpegReady = false;
+  }
+  return ffmpegReady;
+}
+
+const videoJobs = new Set(); // 防重复转码同一文件
+
+async function processVideo(env, mediaKey) {
+  if (videoJobs.has(mediaKey)) return;
+  if (!(await ffmpegAvailable(env))) return;
+  videoJobs.add(mediaKey);
+  try {
+    const item = await env.BUCKET.get(mediaKey);
+    if (!item) return;
+    const bytes = new Uint8Array(await new Response(item.body).arrayBuffer());
+    const { spawn } = await import('node:child_process');
+    const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'wildlife-'));
+    try {
+      const input = join(dir, 'input');
+      const output = join(dir, 'output.mp4');
+      const thumbFile = join(dir, 'thumb.jpg');
+      await writeFile(input, bytes);
+      const run = args => new Promise(resolve => {
+        const child = spawn('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { stdio: 'ignore' });
+        child.on('exit', code => resolve(code === 0));
+        child.on('error', () => resolve(false));
+      });
+      const okVideo = await run(['-i', input, '-vf', "scale='min(720,iw)':-2", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '96k', output]);
+      if (!okVideo) return;
+      const thumbOk = await run(['-ss', '0.1', '-i', output, '-vframes', '1', '-vf', 'scale=640:-2', thumbFile]);
+      // 转码结果写入新文件，再切换数据库引用，避免覆盖正在播放的文件。
+      const newMediaId = crypto.randomUUID();
+      await env.BUCKET.put(newMediaId, await readFile(output), { httpMetadata: { contentType: 'video/mp4' } });
+      let thumbLink = '';
+      if (thumbOk) {
+        const thumbId = crypto.randomUUID();
+        await env.BUCKET.put(thumbId, await readFile(thumbFile), { httpMetadata: { contentType: 'image/jpeg' } });
+        thumbLink = '/media/' + thumbId;
+      }
+      await env.DB.prepare(`UPDATE observations SET media = ?, media_type = 'video/mp4', thumb = COALESCE(NULLIF(?, ''), thumb) WHERE media = ?`)
+        .bind('/media/' + newMediaId, thumbLink, '/media/' + mediaKey).run();
+      try { await env.BUCKET.delete(mediaKey); } catch { /* 旧文件删除失败不影响使用 */ }
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch {
+    // 转码失败保持原文件，功能不受影响。
+  } finally {
+    videoJobs.delete(mediaKey);
+  }
+}
 
 // 校验修改观察记录的字段：仅允许时间、地点、动物标签、关联档案与观察文字。
 function editFields(input, category) {
@@ -683,6 +755,11 @@ async function readMedia(request, env, path) {
       .bind(path, kinds[0], path, kinds[0], path, kinds[0], path, path, path).first();
     if (!entry) throw new RequestError(404, '找不到文件。');
     contentType = entry.type;
+    // 旧视频没有封面时，首次访问后台转码并生成封面（仅自托管且装有 ffmpeg）。
+    if (contentType.startsWith('video/') && !request.headers.has('Range') && !videoJobs.has(key)) {
+      const row = await env.DB.prepare('SELECT thumb FROM observations WHERE media = ?').bind(path).first();
+      if (row && !row.thumb) processVideo(env, key);
+    }
   }
   const key = path.slice(7);
   const meta = await env.BUCKET.head(key);

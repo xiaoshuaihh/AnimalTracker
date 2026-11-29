@@ -47,6 +47,8 @@ class Statement {
 const env = {
   EVENT_ADMIN_USERNAMES: process.env.EVENT_ADMIN_USERNAMES,
   WILDLIFE_DEMO_DATA: process.env.WILDLIFE_DEMO_DATA,
+  // 自托管默认开启视频转码（需要服务器装有 ffmpeg，否则自动跳过）；设为 0 可关闭。
+  WILDLIFE_FFMPEG: process.env.WILDLIFE_FFMPEG ?? '1',
   CAT_FUNDRAISERS_JSON: process.env.CAT_FUNDRAISERS_JSON,
   DB: {
     prepare: query => new Statement(query),
