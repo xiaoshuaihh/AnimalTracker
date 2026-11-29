@@ -140,6 +140,13 @@ async function bootstrap(request, env) {
     env.DB.prepare('SELECT animal_id FROM bookmarks WHERE owner = ?').bind(viewer),
     env.DB.prepare("SELECT observation_id, status FROM observation_edits WHERE requester = ? AND status = 'pending'").bind(viewer),
   ]);
+  // 后台为缺少封面的旧视频补做转码与封面（需要服务器装有 ffmpeg；videoJobs 自动去重）。
+  try {
+    const bare = await env.DB.prepare("SELECT media FROM observations WHERE media <> '' AND media_type LIKE 'video/%' AND thumb = ''").all();
+    for (const row of bare.results) processVideo(env, row.media.slice(7));
+  } catch {
+    // 扫描失败不影响主流程。
+  }
   return json({
     animals: animals.results.map(animal => ({ ...animal, tags: storedTags(animal.tags) })),
     visits: visits.results.map(visit => ({ ...visit, tags: storedTags(visit.tags) })),
@@ -444,6 +451,8 @@ async function ffmpegAvailable(env) {
   } catch {
     ffmpegReady = false;
   }
+  // 输出一次，便于在服务器日志中确认转码是否可用。
+  console.log('ffmpeg transcoding available:', ffmpegReady);
   return ffmpegReady;
 }
 
@@ -755,8 +764,8 @@ async function readMedia(request, env, path) {
       .bind(path, kinds[0], path, kinds[0], path, kinds[0], path, path, path).first();
     if (!entry) throw new RequestError(404, '找不到文件。');
     contentType = entry.type;
-    // 旧视频没有封面时，首次访问后台转码并生成封面（仅自托管且装有 ffmpeg）。
-    if (contentType.startsWith('video/') && !request.headers.has('Range') && !videoJobs.has(key)) {
+    // 旧视频没有封面时，首次请求（包括 Range 请求）后台转码并生成封面。
+    if (contentType.startsWith('video/') && !videoJobs.has(key)) {
       const row = await env.DB.prepare('SELECT thumb FROM observations WHERE media = ?').bind(path).first();
       if (row && !row.thumb) processVideo(env, key);
     }
