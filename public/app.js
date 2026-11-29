@@ -317,7 +317,7 @@ function discoverRow(visit) {
   const author = visit.demo ? `<span class="author"><span class="author-avatar">${icon('paw')}</span><span class="author-name">示例记录</span></span>`
     : `<span class="author"><span class="author-avatar">${visit.author_avatar ? `<img src="${esc(visit.author_avatar)}" alt="作者头像">` : icon('person')}</span><span class="author-name">${esc(visit.author || '观察者')}</span></span>`;
   const attachment = visit.photo ? `<img class="discover-photo" src="${esc(visit.photo)}" alt="${esc(title)}" loading="lazy">`
-    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls preload="metadata" src="${esc(visit.media)}"></video>`
+    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls playsinline preload="metadata" src="${esc(visit.media)}"></video>`
     : visit.media_type?.startsWith('audio/') ? `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}"></audio>` : '';
   return `<article class="discover-card">
     <header class="discover-head">${author}<time>${formatDate(visit.observed_at)}</time></header>
@@ -940,7 +940,7 @@ function searchResultRow(visit) {
 function searchHistoryHTML() {
   const history = state.searchHistory;
   return `<section class="search-history">
-    <div class="search-history-head"><strong>历史记录</strong>${history.length ? `<button type="button" class="text-button" data-action="search-history-clear">${icon('close')}全部删除</button>` : ''}</div>
+    <div class="search-history-head"><strong>历史记录</strong>${history.length ? `<button type="button" class="text-button" data-action="search-history-clear">全部删除</button>` : ''}</div>
     ${history.length ? `<ul>${history.map(item => `<li>
       <button type="button" class="history-row" data-action="search-history" data-value="${esc(item)}">${icon('clock')}<span>${esc(item)}</span></button>
       <button type="button" class="history-del" data-action="search-history-del" data-value="${esc(item)}" aria-label="删除历史记录：${esc(item)}">${icon('close')}</button>
@@ -954,9 +954,12 @@ function searchScrollHTML() {
   const results = state.searchMatches || [];
   const visible = results.slice(0, state.searchPage * SEARCH_PAGE_SIZE);
   const done = results.length > 0 && visible.length >= results.length;
+  const footer = results.length === 0 ? ''
+    : done ? '<p class="search-end">已经到底啦~</p>'
+    : `<div class="search-more" id="search-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.searchLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`;
   return `<section class="search-results">
     ${visible.length ? `<div class="search-result-list">${visible.map(item => searchResultRow(item.visit)).join('')}</div>` : '<p class="empty">没有找到匹配的观察记录。</p>'}
-    ${done ? '<p class="search-end">已经到底啦~</p>' : `<div class="search-more" id="search-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.searchLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`}
+    ${footer}
   </section>`;
 }
 
@@ -1369,7 +1372,7 @@ function showRecord(preselected, mode = 'observation') {
       </div>
       <input type="file" id="media-file" hidden>
       <video id="live-video" class="av-preview" autoplay playsinline muted hidden aria-label="录像预览"></video>
-      <video id="preview-video" class="av-preview" controls playsinline hidden aria-label="待提交视频"></video>
+      <video id="preview-video" class="av-preview" controls playsinline preload="metadata" hidden aria-label="待提交视频"></video>
       <audio id="preview-audio" class="av-preview" controls hidden aria-label="待提交录音"></audio>
       <p class="hint" id="media-status" role="status"></p>
       <label class="checkline" id="media-consent-row" hidden><input name="mediaConsent" type="checkbox">我确认文件可公开展示，且不含可识别的个人影像、声音或定位信息。</label>
@@ -2013,6 +2016,26 @@ document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.
 loadSearchHistory();
 // 记录弹窗是否由指针操作打开：关闭后清除焦点恢复产生的 focus-visible 边框。
 let dialogPointerOpened = false;
+// 视频首帧与可拖拽修复：
+// 1) 元数据加载后把播放位置挪到 0.01s，让浏览器渲染第一帧（否则预览/详情里是一片黑）；
+// 2) MediaRecorder 录制的 webm 时长可能为 Infinity（无法拖进度），用跳转大时间戳的方式修复。
+document.addEventListener('loadeddata', event => {
+  const video = event.target;
+  if (video.tagName !== 'VIDEO' || video.currentTime !== 0) return;
+  try { video.currentTime = 0.01; } catch {}
+});
+document.addEventListener('loadedmetadata', event => {
+  const video = event.target;
+  if (video.tagName !== 'VIDEO' || Number.isFinite(video.duration)) return;
+  try {
+    video.currentTime = 1e101;
+    video.ontimeupdate = () => {
+      video.ontimeupdate = null;
+      try { video.currentTime = 0.01; } catch {}
+    };
+  } catch {}
+});
+
 // 搜索页：上滑历史记录/结果列表时收起键盘（再次点击搜索框会重新聚焦弹出）。
 document.addEventListener('touchmove', event => {
   if (selectedTab() !== 'search') return;

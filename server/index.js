@@ -675,25 +675,23 @@ async function readMedia(request, env, path) {
     contentType = entry.type;
   }
   const key = path.slice(7);
+  const meta = await env.BUCKET.head(key);
+  if (!meta) throw new RequestError(404, '找不到文件。');
+  const size = meta.size;
   const headers = new Headers({
     'Content-Type': contentType, 'Cache-Control': 'private, max-age=2592000, immutable', 'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
   });
   let range;
-  if (request.headers.has('Range') || request.method === 'HEAD') {
-    const meta = await env.BUCKET.head(key);
-    if (!meta) throw new RequestError(404, '找不到文件。');
-    const size = meta.size;
-    if (request.headers.has('Range')) {
-      range = byteRange(request.headers.get('Range'), size);
-      if (!range) {
-        headers.set('Content-Range', 'bytes */' + size);
-        return new Response(null, {status: 416, headers});
-      }
-      headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
-      headers.set('Content-Length', String(range.length));
-    } else headers.set('Content-Length', String(size));
+  if (request.headers.has('Range')) {
+    range = byteRange(request.headers.get('Range'), size);
+    if (!range) {
+      headers.set('Content-Range', 'bytes */' + size);
+      return new Response(null, {status: 416, headers});
+    }
+    headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
   }
+  headers.set('Content-Length', String(range ? range.length : size));
   if (request.method === 'HEAD') return new Response(null, {status: range ? 206 : 200, headers});
   const item = await env.BUCKET.get(key, range ? {range} : undefined);
   if (!item) throw new RequestError(404, '找不到文件。');
