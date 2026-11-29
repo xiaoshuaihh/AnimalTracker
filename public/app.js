@@ -297,11 +297,16 @@ function feedRow(visit) {
 }
 
 // 首页标签筛选：全部 + 观察记录出现过的标签（含档案标签） + 无标签。
+// 选中动物类别时，只显示该类别下的标签。
 function homeTags() {
   const set = new Set();
   for (const visit of state.visits) {
+    if (state.filter && visit.category !== state.filter) continue;
     for (const tag of visit.tags || []) set.add(tag);
-    for (const tag of findAnimal(visit.animal_id)?.tags || []) set.add(tag);
+  }
+  for (const animal of state.animals) {
+    if (state.filter && animal.category !== state.filter) continue;
+    for (const tag of animal.tags || []) set.add(tag);
   }
   return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
