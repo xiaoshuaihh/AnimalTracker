@@ -30,6 +30,8 @@ const paths = {
   star: '<path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'chevron-up': '<path d="m6 15 6-6 6 6"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   home: '<path d="m3 10.5 9-7.5 9 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20Z"/>',
   discover: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8z"/>',
@@ -47,7 +49,7 @@ const plusButton = document.querySelector('[data-action=plus-menu]');
 const animalIcons = { 猫: 'cat', 狗: 'dog', 鸟类: 'bird', 蛇: 'snake' };
 const state = {
   animals: [...samples], visits: [...sampleVisits], bookmarks: [], signedIn: false, username: '', nickname: '', avatar: '', admin: false, coreAdmin: false,
-  area: '', filter: '', mapFloating: false, mapPos: null, allVisits: false, loadError: '',
+  area: '', filter: '', tagFilter: '', tagsExpanded: false, mapFloating: false, mapPos: null, allVisits: false, loadError: '',
   events: null, eventError: '', eventLoading: false,
   me: undefined, meError: '', person: null, personError: '', fundraisers: [], edits: [],
   permissions: {}, onboarding: false, collectionExpanded: false, achievementsExpanded: false,
@@ -256,7 +258,19 @@ function speciesFor(category) {
 }
 
 function filteredVisits() {
-  return state.visits.filter(visit => !state.filter || visit.category === state.filter);
+  return state.visits.filter(visit => {
+    if (state.filter && visit.category !== state.filter) return false;
+    if (state.tagFilter) {
+      const animal = findAnimal(visit.animal_id);
+      const tags = [...(visit.tags || []), ...(animal?.tags || [])];
+      if (state.tagFilter === '__none__') {
+        if (tags.length) return false;
+      } else if (!tags.includes(state.tagFilter)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 function animalCard(animal) {
@@ -282,6 +296,41 @@ function feedRow(visit) {
   </button>`;
 }
 
+// 首页标签筛选：全部 + 观察记录出现过的标签（含档案标签） + 无标签。
+function homeTags() {
+  const set = new Set();
+  for (const visit of state.visits) {
+    for (const tag of visit.tags || []) set.add(tag);
+    for (const tag of findAnimal(visit.animal_id)?.tags || []) set.add(tag);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+function tagFilterHTML() {
+  const tags = homeTags();
+  if (state.tagFilter && !['', '__none__'].includes(state.tagFilter) && !tags.includes(state.tagFilter)) state.tagFilter = '';
+  if (!tags.length) return '';
+  const options = [['', '全部'], ...tags.map(tag => [tag, tag]), ['__none__', '无标签']];
+  return `<div class="tag-filter">
+    <div class="tag-filter-chips" id="tag-filter-chips" aria-label="按标签筛选">
+      ${options.map(([key, name]) => `<button class="chip" data-action="tag-filter" data-value="${esc(key)}" aria-pressed="${state.tagFilter === key}">${esc(name)}</button>`).join('')}
+    </div>
+    <button type="button" class="tag-filter-toggle" id="tag-filter-toggle" data-action="tag-filter-toggle" aria-label="展开标签" hidden></button>
+  </div>`;
+}
+
+// 测量标签行数：超过两行时显示展开/收起按钮。
+function measureTagFilter() {
+  const box = document.querySelector('#tag-filter-chips');
+  const toggle = document.querySelector('#tag-filter-toggle');
+  if (!box || !toggle) return;
+  const overflow = box.scrollHeight > box.clientHeight + 2;
+  toggle.hidden = !overflow;
+  box.classList.toggle('collapsed', overflow && !state.tagsExpanded);
+  toggle.innerHTML = state.tagsExpanded ? icon('chevron-up') : icon('chevron-down');
+  toggle.setAttribute('aria-label', state.tagsExpanded ? '收起标签' : '展开标签');
+}
+
 function home() {
   const filtered = filteredVisits();
   const visible = filtered.filter(visit => !state.area || placementOf(visit) === state.area);
@@ -293,6 +342,7 @@ function home() {
     <section class="panel">
       <div class="panel-header"><div><h2>校园动物行动轨迹</h2><p>${mapHint}</p></div></div>
       <div class="chips" aria-label="筛选动物类别">${chips.map(([key,name,symbol]) => `<button class="chip" data-action="filter" data-value="${esc(key)}" aria-pressed="${state.filter === key}">${icon(symbol)}${esc(name)}</button>`).join('')}</div>
+      ${tagFilterHTML()}
       ${state.mapFloating ? `<div class="map-placeholder"><span class="placeholder-icon">${icon('map')}</span><span>地图已缩为小窗，拖动小窗标题栏可以移动位置。</span><button class="text-button" data-action="map-toggle">${icon('expand')}还原完整地图</button></div>` : mapView(filtered)}
       ${button('我要记录神奇动物','camera','record','primary home-record')}
       ${filtered.length ? '' : '<p class="empty map-empty">当前筛选暂无目击点。</p>'}
@@ -1186,6 +1236,7 @@ function render() {
     }
   }
   if (active === 'discover') setupDiscoverObserver();
+  if (active === 'home') measureTagFilter();
   // 预热页面中的媒体：已缓存的直接换 blob URL，未缓存的在后台抓取。
   warmRenderedMedia();
 }
@@ -2264,6 +2315,8 @@ document.addEventListener('click', event => {
     case 'tag-add': addTag(trigger.closest('form')); break;
     case 'close': modal.close(); break;
     case 'filter': state.filter = value; state.area = ''; state.allVisits = false; render(); break;
+    case 'tag-filter': state.tagFilter = value; state.area = ''; state.allVisits = false; render(); break;
+    case 'tag-filter-toggle': state.tagsExpanded = !state.tagsExpanded; measureTagFilter(); break;
     case 'new-animal': showRecord('', 'animal'); break;
     case 'profile-point': showVisit(state.visits.find(visit => visit.id === trigger.dataset.visit)); break;
     case 'event-record': showRecord('', 'incident'); break;
@@ -2403,6 +2456,9 @@ window.addEventListener('hashchange', () => {
   if (selectedTab() === 'person') { loadPerson(); window.scrollTo(0,0); return; }
   render();
   window.scrollTo(0, 0);
+});
+window.addEventListener('resize', () => {
+  if (selectedTab() === 'home') measureTagFilter();
 });
 render();
 refresh();
