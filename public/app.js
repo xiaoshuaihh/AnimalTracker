@@ -705,7 +705,7 @@ async function showAdminEvents() {
     showDialog('事件管理', events.length ? `<div class="review-list">${events.map(event => `<article>
       <strong>${esc(event.kind)}</strong>
       <p>${esc(event.category)} · ${esc(findArea(event.area)?.name)} · ${formatDate(event.observed_at)}</p>
-      <p class="hint">${esc(event.author || '未知提交者')}</p>
+      <p class="hint">${esc(event.author || '未知提交者')}${event.contact ? ' · 联系方式：' + esc(event.contact) : ''}</p>
       <div class="event-actions">
         ${button('查看','book','event-visit','outline',event.id)}
         ${button('删除记录','close','admin-remove-event','outline',event.id)}
@@ -762,6 +762,7 @@ function showEventDetail(visit) {
     <p><strong>时间</strong>　${formatDate(visit.observed_at)}</p>
     <p><strong>动物</strong>　${esc(visit.category)}${visit.species ? ' · ' + esc(visit.species) : ''}</p>
     <p><strong>目击情况</strong>　${esc(visit.note || '暂无备注')}</p>
+    <p><strong>联系方式</strong>　${esc(visit.contact || '未提供')}</p>
     </div>${visit.photo ? `<details class="event-photo"><summary>查看照片（可能含受伤画面）</summary>${picture(visit.photo,'事件记录照片','profile-photo')}</details>` : ''}
     <p class="hint">个人提交，情况待核实。请勿截屏或转发。</p>`, '受限事件记录');
 }
@@ -1594,6 +1595,7 @@ function showRecord(preselected, mode = 'observation') {
       <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
       <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
     </div>` : `<label class="field"><span id="observation-note-label">${incident ? '目击情况（选填）' : '观察文字'}</span><textarea name="note" maxlength="400" ${incident ? '' : 'required'} placeholder="${incident ? '请只填写你实际看到的情况' : '它在做什么？'}"></textarea></label>`}
+    ${incident ? `<label class="field"><span>联系方式（选填）</span><input name="contact" maxlength="80" placeholder="例如：微信、邮箱或电话，仅提交者本人与管理员可见"></label>` : ''}
     <p class="error" role="alert" hidden></p>
     <div class="form-actions"><button type="button" class="button outline" data-action="close">取消</button><button class="button primary" type="submit">${incident ? '提交事件' : create ? '建立档案' : '发布观察'}</button></div>
   </form>`, create ? '先建立档案，之后可为这只动物补充目击记录。' : '');
@@ -2140,7 +2142,7 @@ async function saveObservation(form) {
       eventConsent:!!fields.eventConsent, personality:fields.personality, likes:fields.likes,
       mediaConsent:!!fields.mediaConsent, format:fields.format,
       gender:fields.gender, health:fields.health, tags: Array.isArray(tagsOf(form).locked) ? tagsOf(form).locked : tagsOf(form).selected,
-      thumb: session.thumb || '',
+      thumb: session.thumb || '', contact: fields.contact,
     };
     let body = record;
     if (session.file) {

@@ -125,7 +125,7 @@ async function payload(request) {
 }
 
 const animalFields = 'id, name, category, species, features, personality, likes, gender, health, tags, photo';
-const visitFields = 'id, animal_id, category, species, area, kind, note, photo, observed_at, media, media_type, tags, thumb';
+const visitFields = 'id, animal_id, category, species, area, kind, note, photo, observed_at, media, media_type, tags, thumb, contact';
 
 async function bootstrap(request, env) {
   const viewer = request.headers.get('oai-authenticated-user-id') || '';
@@ -197,6 +197,7 @@ async function record(request, env, incident = false) {
   }
   const match = incident ? 'unknown' : field(input.match, 60);
   const tags = incident ? [] : parseTags(input.tags);
+  const contact = incident ? field(input.contact, 80) : '';
   let category = field(input.category, 30);
   let species = field(input.species, 60);
   let animalId = null;
@@ -228,8 +229,8 @@ async function record(request, env, incident = false) {
   } else if (existing && !sampleIds.has(existing.id) && link) {
     statements.push(env.DB.prepare("UPDATE animals SET photo = ? WHERE id = ? AND photo = '' AND NOT EXISTS (SELECT 1 FROM observations WHERE id = ?)").bind(link, animalId, id));
   }
-  statements.push(env.DB.prepare(`INSERT INTO observations (${visitFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(
-    id, animalId, category, species, area, kind, field(input.note, 400), link, observed.toISOString(), media, attachment?.type || '', JSON.stringify(tags), thumbLink, viewer,
+  statements.push(env.DB.prepare(`INSERT INTO observations (${visitFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(
+    id, animalId, category, species, area, kind, field(input.note, 400), link, observed.toISOString(), media, attachment?.type || '', JSON.stringify(tags), thumbLink, contact, viewer,
   ));
   if (photo) await env.BUCKET.put(photoId, photo, { httpMetadata: { contentType: 'image/jpeg' } });
   if (attachment) await env.BUCKET.put(mediaId, await file.arrayBuffer(), { httpMetadata: { contentType: attachment.type } });
@@ -392,7 +393,7 @@ async function reviewEventAccess(request, env) {
 async function adminEventList(request, env) {
   requireViewer(request);
   if (!isAdmin(request, env)) throw new RequestError(403, '此操作需要管理员身份。');
-  const { results } = await env.DB.prepare(`SELECT o.id, o.kind, o.category, o.area, o.observed_at,
+  const { results } = await env.DB.prepare(`SELECT o.id, o.kind, o.category, o.area, o.observed_at, o.contact,
     COALESCE(NULLIF(u.nickname, ''), u.username) AS author
     FROM observations o LEFT JOIN users u ON u.id = o.owner
     WHERE o.kind <> ? ORDER BY o.observed_at DESC, o.rowid DESC`).bind(kinds[0]).all();
