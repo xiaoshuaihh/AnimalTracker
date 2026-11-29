@@ -196,7 +196,7 @@ function formatMark(format, compact = false) {
 function visitAttachment(visit, title) {
   const format = visitFormat(visit);
   if (format === 'photo') return picture(visit.photo, title, 'profile-photo');
-  if (format === 'video') return `<video class="observation-video" controls playsinline preload="metadata" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
+  if (format === 'video') return `<video class="observation-video" controls playsinline preload="auto" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
   if (format === 'audio') return `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}" aria-label="观察录音"></audio>`;
   return '';
 }
@@ -1372,7 +1372,7 @@ function showRecord(preselected, mode = 'observation') {
       </div>
       <input type="file" id="media-file" hidden>
       <video id="live-video" class="av-preview" autoplay playsinline muted hidden aria-label="录像预览"></video>
-      <video id="preview-video" class="av-preview" controls playsinline preload="metadata" hidden aria-label="待提交视频"></video>
+      <video id="preview-video" class="av-preview" controls playsinline preload="auto" hidden aria-label="待提交视频"></video>
       <audio id="preview-audio" class="av-preview" controls hidden aria-label="待提交录音"></audio>
       <p class="hint" id="media-status" role="status"></p>
       <label class="checkline" id="media-consent-row" hidden><input name="mediaConsent" type="checkbox">我确认文件可公开展示，且不含可识别的个人影像、声音或定位信息。</label>
@@ -2017,13 +2017,14 @@ loadSearchHistory();
 // 记录弹窗是否由指针操作打开：关闭后清除焦点恢复产生的 focus-visible 边框。
 let dialogPointerOpened = false;
 // 视频首帧与可拖拽修复：
+// 注意：媒体事件（loadeddata/loadedmetadata）不冒泡，必须用捕获阶段监听才能拦截到。
 // 1) 元数据加载后把播放位置挪到 0.01s，让浏览器渲染第一帧（否则预览/详情里是一片黑）；
 // 2) MediaRecorder 录制的 webm 时长可能为 Infinity（无法拖进度），用跳转大时间戳的方式修复。
 document.addEventListener('loadeddata', event => {
   const video = event.target;
   if (video.tagName !== 'VIDEO' || video.currentTime !== 0) return;
   try { video.currentTime = 0.01; } catch {}
-});
+}, true);
 document.addEventListener('loadedmetadata', event => {
   const video = event.target;
   if (video.tagName !== 'VIDEO' || Number.isFinite(video.duration)) return;
@@ -2034,7 +2035,7 @@ document.addEventListener('loadedmetadata', event => {
       try { video.currentTime = 0.01; } catch {}
     };
   } catch {}
-});
+}, true);
 
 // 搜索页：上滑历史记录/结果列表时收起键盘（再次点击搜索框会重新聚焦弹出）。
 document.addEventListener('touchmove', event => {
