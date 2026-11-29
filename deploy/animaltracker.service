@@ -5,12 +5,16 @@ After=network.target
 [Service]
 Type=simple
 User=animaltracker
-WorkingDirectory=/opt/animaltracker
-# 所有环境变量建议放在 .env（脚本会自动加载）；也可直接写在这里。
-# WILDLIFE_DATA_DIR：数据库与图片的持久化目录（服务用户需有写权限）
-# WILDLIFE_HOST：0.0.0.0 直接对外，或 127.0.0.1 配合 Nginx/Caddy 反代
-# EVENT_ADMIN_USERNAMES：核心管理员用户名（逗号分隔）
-EnvironmentFile=/opt/animaltracker/.env
+WorkingDirectory=/opt/wildlife
+# 生产环境变量文件（含 COS 密钥等敏感信息，权限 600，root 所有）。
+# 内容示例见仓库根目录 .env.example：
+#   WILDLIFE_DATA_DIR=/var/lib/wildlife
+#   WILDLIFE_HOST=127.0.0.1 或 0.0.0.0
+#   PORT=4173
+#   EVENT_ADMIN_USERNAMES=管理员用户名（逗号分隔）
+#   WILDLIFE_STORAGE=cos（可选，默认 local）
+#   WILDLIFE_COS_BUCKET / WILDLIFE_COS_REGION / WILDLIFE_COS_PREFIX / WILDLIFE_COS_SECRET_ID / WILDLIFE_COS_SECRET_KEY
+EnvironmentFile=/etc/wildlife/wildlife.env
 ExecStart=/usr/bin/node scripts/dev.mjs
 Restart=always
 RestartSec=3

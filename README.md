@@ -41,6 +41,18 @@ The Chinese University of Hong Kong, Shenzhen
 3. 前台启动用 `npm start`；生产环境推荐 systemd：参考 `deploy/animaltracker.service` 修改路径与用户名后 `systemctl enable --now animaltracker`。
 4. 升级：先备份数据目录（`wildlife.sqlite*` 与 `images/`），`git pull` 后重启服务，数据库迁移（`migrations/*.sql`）自动按版本号执行，无需手工操作。
 5. 可选：安装 ffmpeg（`sudo apt install ffmpeg`）后，上传的视频会自动转码为 H.264/AAC 720p faststart（全浏览器流畅播放、拖动秒响应），并自动生成封面图；旧视频首次被查看时也会补做封面。未安装 ffmpeg 时自动跳过，功能不受影响（自托管默认开启，可在 `.env` 中设 `WILDLIFE_FFMPEG=0` 关闭）。
+6. 可选：媒体存储切换到腾讯云 COS（S3 协议）。安装依赖（`npm ci`）后在环境变量中配置：
+
+   ```
+   WILDLIFE_STORAGE=cos
+   WILDLIFE_COS_BUCKET=你的存储桶
+   WILDLIFE_COS_REGION=ap-guangzhou
+   WILDLIFE_COS_PREFIX=media/
+   WILDLIFE_COS_SECRET_ID=CAM 子用户 SecretId
+   WILDLIFE_COS_SECRET_KEY=CAM 子用户 SecretKey
+   ```
+
+   所有媒体（照片、视频、音频、头像、事件照片、视频封面、转码产物）都经同一接口上传到 COS 的 `media/<UUID>` 键下；`/media/...` 路由仍由后端鉴权并从 COS 读取，视频/音频的 Range 请求会透传给 COS（206 分段响应不变）。建议存储桶设为私有读写（客户端不直连 COS）。有历史文件时，先把 `images/` 里的文件按原名上传到 COS 的 `media/` 下，核对数量与大小后再切换 `WILDLIFE_STORAGE=cos`，切换期间暂停上传和删除，保留原目录以便回退。
 
 ## English
 

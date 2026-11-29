@@ -9,5 +9,10 @@
     "build": "node scripts/build.mjs",
     "check": "node --check public/app.js && node --check public/map.js && node --check server/index.js && node --check scripts/dev.mjs && node --check scripts/auth.mjs"
   },
-  "engines": {"node": ">=24"}
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "cos-nodejs-sdk-v5": "^3.0.0"
+  }
 }
