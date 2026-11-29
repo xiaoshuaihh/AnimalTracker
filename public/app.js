@@ -52,6 +52,7 @@ const state = {
   me: undefined, meError: '', person: null, personError: '', fundraisers: [], edits: [],
   permissions: {}, onboarding: false, collectionExpanded: false, achievementsExpanded: false,
   searchQuery: '', searchCategory: '', searchHistory: [], searchMatches: null, searchPage: 1, searchLoading: false,
+  discoverPage: 1, discoverLoading: false,
 };
 let exploreMap = null;
 let profileMap = null;
@@ -196,7 +197,7 @@ function formatMark(format, compact = false) {
 function visitAttachment(visit, title) {
   const format = visitFormat(visit);
   if (format === 'photo') return picture(visit.photo, title, 'profile-photo');
-  if (format === 'video') return `<video class="observation-video" controls playsinline preload="auto" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
+  if (format === 'video') return `<video class="observation-video" controls playsinline preload="auto" poster="${esc(visit.thumb)}" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
   if (format === 'audio') return `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}" aria-label="观察录音"></audio>`;
   return '';
 }
@@ -317,7 +318,7 @@ function discoverRow(visit) {
   const author = visit.demo ? `<span class="author"><span class="author-avatar">${icon('paw')}</span><span class="author-name">示例记录</span></span>`
     : `<span class="author"><span class="author-avatar">${visit.author_avatar ? `<img src="${esc(visit.author_avatar)}" alt="作者头像">` : icon('person')}</span><span class="author-name">${esc(visit.author || '观察者')}</span></span>`;
   const attachment = visit.photo ? `<img class="discover-photo" src="${esc(visit.photo)}" alt="${esc(title)}" loading="lazy">`
-    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls playsinline preload="metadata" src="${esc(visit.media)}"></video>`
+    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls playsinline preload="metadata" poster="${esc(visit.thumb)}" src="${esc(visit.media)}"></video>`
     : visit.media_type?.startsWith('audio/') ? `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}"></audio>` : '';
   return `<article class="discover-card">
     <header class="discover-head">${author}<time>${formatDate(visit.observed_at)}</time></header>
@@ -333,12 +334,46 @@ function discoverRow(visit) {
   </article>`;
 }
 
+const DISCOVER_PAGE_SIZE = 10;
+
+const discoverVisits = () => [...state.visits].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
+
 function discoverPage() {
-  const visits = [...state.visits].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
+  const all = discoverVisits();
+  const visible = all.slice(0, state.discoverPage * DISCOVER_PAGE_SIZE);
+  const done = all.length > 0 && visible.length >= all.length;
+  const footer = all.length === 0 ? ''
+    : done ? '<p class="search-end">已经到底啦~</p>'
+    : `<div class="search-more" id="discover-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.discoverLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`;
   return `<section class="page-title discover-title"><div><h1>发现</h1><p>校园动物观察动态，按时间顺序展示。</p></div>
     <a class="button outline" href="#events">${icon('event')}特殊事件</a></section>
     ${state.loadError ? `<p class="empty" role="status">${esc(state.loadError)} <button class="text-button" data-action="refresh">重试</button></p>` : ''}
-    <div class="discover-feed">${visits.length ? visits.map(discoverRow).join('') : '<p class="empty">暂无观察记录。</p>'}</div>`;
+    <div class="discover-feed">${visible.length ? visible.map(discoverRow).join('') : '<p class="empty">暂无观察记录。</p>'}</div>
+    ${footer}`;
+}
+
+const discoverObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) loadMoreDiscover();
+}, { rootMargin: '140px' }) : null;
+
+function setupDiscoverObserver() {
+  if (!discoverObserver) return;
+  discoverObserver.disconnect();
+  const sentinel = document.querySelector('#discover-more');
+  if (sentinel) discoverObserver.observe(sentinel);
+}
+
+function loadMoreDiscover() {
+  if (state.discoverLoading) return;
+  const total = discoverVisits().length;
+  if (state.discoverPage * DISCOVER_PAGE_SIZE >= total) return;
+  state.discoverLoading = true;
+  render();
+  setTimeout(() => {
+    state.discoverPage += 1;
+    state.discoverLoading = false;
+    render();
+  }, 450);
 }
 
 const COLLECTION_PAGE = 6;
@@ -1024,6 +1059,56 @@ function searchPage() {
   </section>`;
 }
 
+// ===== 媒体缓存 =====
+// 会话级内存 blob 缓存：切页时图片不再重新从网络加载；刷新页面内存自动清空，
+// 超过 TTL 的条目也会定期清理。视频体积大且已有 HTTP 缓存（不可变），不进入内存缓存，
+// 预览依赖缩略图（poster）+ 浏览器 HTTP 缓存。
+const mediaCache = new Map(); // url -> { blobUrl, fetchedAt }
+const MEDIA_CACHE_TTL = 30 * 60 * 1000; // 30 分钟
+
+async function warmMedia(url) {
+  if (!url || !url.startsWith('/media/')) return;
+  const entry = mediaCache.get(url);
+  if (entry && entry.fetchedAt > Date.now() - MEDIA_CACHE_TTL) return;
+  mediaCache.set(url, { blobUrl: url, fetchedAt: Date.now() });
+  try {
+    const blob = await (await fetch(url)).blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const current = mediaCache.get(url);
+    if (current) {
+      if (current.blobUrl !== url) URL.revokeObjectURL(current.blobUrl);
+      current.blobUrl = blobUrl;
+    }
+    // 页面中已渲染的同 URL 图片替换为 blob，避免再次网络加载。
+    for (const img of document.querySelectorAll(`img[src="${url}"], video[poster="${url}"]`)) {
+      if (img.tagName === 'IMG') img.src = blobUrl;
+      else img.poster = blobUrl;
+    }
+  } catch {
+    mediaCache.set(url, { blobUrl: url, fetchedAt: Date.now() });
+  }
+}
+
+function warmRenderedMedia(root = main) {
+  const seen = new Set();
+  for (const el of root.querySelectorAll('img[src^="/media/"], video[poster^="/media/"]')) {
+    const src = el.getAttribute('src') || el.getAttribute('poster');
+    if (!src || seen.has(src)) continue;
+    seen.add(src);
+    warmMedia(src);
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [url, entry] of mediaCache) {
+    if (entry.fetchedAt <= now - MEDIA_CACHE_TTL) {
+      if (entry.blobUrl !== url) URL.revokeObjectURL(entry.blobUrl);
+      mediaCache.delete(url);
+    }
+  }
+}, 60_000);
+
 let lastTab = '';
 
 function render() {
@@ -1065,6 +1150,9 @@ function render() {
       if (prevTab !== 'search') requestAnimationFrame(() => input.focus());
     }
   }
+  if (active === 'discover') setupDiscoverObserver();
+  // 预热页面中的媒体：已缓存的直接换 blob URL，未缓存的在后台抓取。
+  warmRenderedMedia();
 }
 
 function filterAnimals(text) {
@@ -1755,6 +1843,33 @@ function setObservationFormat(form) {
   form.querySelector('#observation-note-label').textContent = format === 'text' ? '观察文字' : '活动情况（选填）';
 }
 
+// 从视频截取首帧作为缩略图（上传视频时生成，供发现页/详情页做 poster 预览）。
+function captureVideoPoster(url) {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = dataUrl => { if (!settled) { settled = true; resolve(dataUrl); } };
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = url;
+    video.onloadeddata = () => { try { video.currentTime = Math.min(0.1, video.duration || 0.1); } catch { done(''); } };
+    video.onseeked = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(video.videoWidth || 640, 640);
+        canvas.height = Math.max(1, Math.round((video.videoHeight || 360) * canvas.width / (video.videoWidth || 640)));
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        done(canvas.toDataURL('image/jpeg', 0.65));
+      } catch {
+        done('');
+      }
+    };
+    video.onerror = () => done('');
+    setTimeout(() => done(''), 5000);
+  });
+}
+
 function setAttachment(form,file) {
   const session = formState;
   const status = form.querySelector('#media-status');
@@ -1762,6 +1877,7 @@ function setAttachment(form,file) {
   if (session.mediaUrl) URL.revokeObjectURL(session.mediaUrl);
   session.mediaUrl = '';
   session.file = null;
+  session.thumb = '';
   for (const player of form.querySelectorAll('.av-preview')) {
     player.hidden = true;
     player.removeAttribute('src');
@@ -1794,6 +1910,12 @@ function setAttachment(form,file) {
   consent.hidden = false;
   form.elements.mediaConsent.required = true;
   status.textContent = file.name || '录制已完成。';
+  if (session.format === 'video') {
+    // 后台截取首帧，提交时作为缩略图一起上传。
+    captureVideoPoster(session.mediaUrl).then(dataUrl => {
+      if (formState === session) session.thumb = dataUrl;
+    });
+  }
 }
 
 function stopCapture(session, discard = false) {
@@ -1927,6 +2049,7 @@ async function saveObservation(form) {
       eventConsent:!!fields.eventConsent, personality:fields.personality, likes:fields.likes,
       mediaConsent:!!fields.mediaConsent, format:fields.format,
       gender:fields.gender, health:fields.health, tags: Array.isArray(tagsOf(form).locked) ? tagsOf(form).locked : tagsOf(form).selected,
+      thumb: session.thumb || '',
     };
     let body = record;
     if (session.file) {

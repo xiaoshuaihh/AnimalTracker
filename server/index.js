@@ -125,7 +125,7 @@ async function payload(request) {
 }
 
 const animalFields = 'id, name, category, species, features, personality, likes, gender, health, tags, photo';
-const visitFields = 'id, animal_id, category, species, area, kind, note, photo, observed_at, media, media_type, tags';
+const visitFields = 'id, animal_id, category, species, area, kind, note, photo, observed_at, media, media_type, tags, thumb';
 
 async function bootstrap(request, env) {
   const viewer = request.headers.get('oai-authenticated-user-id') || '';
@@ -134,7 +134,7 @@ async function bootstrap(request, env) {
   const demo = env.WILDLIFE_DEMO_DATA !== '0';
   const [animals, visits, bookmarks, edits] = await env.DB.batch([
     env.DB.prepare(`SELECT ${animalFields}, (owner = ? OR ? = 1) AS editable FROM public_animals ORDER BY creation_order DESC`).bind(viewer, Number(admin)),
-    env.DB.prepare(`SELECT o.id, o.animal_id, o.category, o.species, o.area, o.kind, o.note, o.photo, o.observed_at, o.media, o.media_type, o.tags, (o.owner = ?) AS mine, (o.owner = ? OR ? = 1) AS editable,
+    env.DB.prepare(`SELECT o.id, o.animal_id, o.category, o.species, o.area, o.kind, o.note, o.photo, o.observed_at, o.media, o.media_type, o.tags, o.thumb, (o.owner = ?) AS mine, (o.owner = ? OR ? = 1) AS editable,
       COALESCE(NULLIF(u.nickname, ''), u.username) AS author, COALESCE(u.avatar, '') AS author_avatar
       FROM observations o LEFT JOIN users u ON u.id = o.owner WHERE o.kind = ? ORDER BY o.observed_at DESC, o.rowid DESC`).bind(viewer, viewer, Number(admin), kinds[0]),
     env.DB.prepare('SELECT animal_id FROM bookmarks WHERE owner = ?').bind(viewer),
@@ -159,6 +159,8 @@ async function record(request, env, incident = false) {
   const observed = new Date(input.observedAt);
   const photo = cleanJpeg(input.photo);
   const attachment = file ? await checkAttachment(file) : null;
+  // 视频附带客户端截取的首帧缩略图（JPEG），用于列表与详情预览。
+  const thumb = attachment?.type.startsWith('video/') ? cleanJpeg(input.thumb) : null;
   if (photo && attachment) throw new RequestError(400, '每条记录可附一份媒体。');
   if (attachment && (incident || input.mediaConsent !== true)) throw new RequestError(400, '请确认录音或视频可以公开展示。');
   if (!incident && input.format !== undefined) {
@@ -203,6 +205,8 @@ async function record(request, env, incident = false) {
   const link = photo ? '/media/' + photoId : '';
   const mediaId = attachment ? crypto.randomUUID() : '';
   const media = attachment ? '/media/' + mediaId : '';
+  const thumbId = thumb ? crypto.randomUUID() : '';
+  const thumbLink = thumb ? '/media/' + thumbId : '';
   const statements = [];
   if (match === 'new') {
     statements.push(env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE id = ?) ON CONFLICT(id) DO NOTHING`).bind(
@@ -212,15 +216,17 @@ async function record(request, env, incident = false) {
   } else if (existing && !sampleIds.has(existing.id) && link) {
     statements.push(env.DB.prepare("UPDATE animals SET photo = ? WHERE id = ? AND photo = '' AND NOT EXISTS (SELECT 1 FROM observations WHERE id = ?)").bind(link, animalId, id));
   }
-  statements.push(env.DB.prepare(`INSERT INTO observations (${visitFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(
-    id, animalId, category, species, area, kind, field(input.note, 400), link, observed.toISOString(), media, attachment?.type || '', JSON.stringify(tags), viewer,
+  statements.push(env.DB.prepare(`INSERT INTO observations (${visitFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(
+    id, animalId, category, species, area, kind, field(input.note, 400), link, observed.toISOString(), media, attachment?.type || '', JSON.stringify(tags), thumbLink, viewer,
   ));
   if (photo) await env.BUCKET.put(photoId, photo, { httpMetadata: { contentType: 'image/jpeg' } });
   if (attachment) await env.BUCKET.put(mediaId, await file.arrayBuffer(), { httpMetadata: { contentType: attachment.type } });
+  if (thumb) await env.BUCKET.put(thumbId, thumb, { httpMetadata: { contentType: 'image/jpeg' } });
   const results = await env.DB.batch(statements);
   if (!results.at(-1).meta.changes) {
     if (photo) await env.BUCKET.delete(photoId);
     if (attachment) await env.BUCKET.delete(mediaId);
+    if (thumb) await env.BUCKET.delete(thumbId);
     const winner = await env.DB.prepare('SELECT owner, animal_id, kind FROM observations WHERE id = ?').bind(id).first();
     if (winner.owner !== viewer || winner.kind !== kind) throw new RequestError(409, '该观察编号已使用，请重新打开表单。');
     return json({ id, animalId: winner.animal_id });
@@ -389,6 +395,7 @@ async function removeEvent(request, env) {
   await env.DB.prepare('DELETE FROM observations WHERE id = ?').bind(id).run();
   if (event.photo) await env.BUCKET.delete(event.photo.slice(7));
   if (event.media) await env.BUCKET.delete(event.media.slice(7));
+  if (event.thumb) await env.BUCKET.delete(event.thumb.slice(7));
   return json({ id });
 }
 
@@ -497,6 +504,7 @@ async function removeObservation(request, env) {
   ]);
   if (visit.photo) await env.BUCKET.delete(visit.photo.slice(7));
   if (visit.media) await env.BUCKET.delete(visit.media.slice(7));
+  if (visit.thumb) await env.BUCKET.delete(visit.thumb.slice(7));
   return json({ id });
 }
 async function adminEdits(request, env) {
@@ -555,7 +563,8 @@ async function recordPayload(request) {
     const form = await new Response(new Blob(chunks), { headers: {'Content-Type': type} }).formData();
     const record = form.get('record');
     const file = form.get('file');
-    if (typeof record !== 'string' || record.length > 8192 || !(file instanceof Blob)) throw new Error();
+    // record 上限放宽以容纳视频首帧缩略图（JPEG dataURL，约 30–60KB）。
+    if (typeof record !== 'string' || record.length > 300_000 || !(file instanceof Blob)) throw new Error();
     const input = JSON.parse(record);
     if (!input || Array.isArray(input) || typeof input !== 'object') throw new Error();
     return { input, file };
@@ -667,10 +676,11 @@ async function readMedia(request, env, path) {
   } else {
     const entry = await env.DB.prepare(`SELECT media_type AS type FROM observations WHERE media = ? AND kind = ?
       UNION ALL SELECT 'image/jpeg' FROM observations WHERE photo = ? AND kind = ?
+      UNION ALL SELECT 'image/jpeg' FROM observations WHERE thumb = ? AND kind = ?
       UNION ALL SELECT 'image/jpeg' FROM public_animals WHERE photo = ?
       UNION ALL SELECT 'image/jpeg' FROM people_profiles WHERE avatar = ?
       UNION ALL SELECT 'image/jpeg' FROM users WHERE avatar = ? LIMIT 1`)
-      .bind(path, kinds[0], path, kinds[0], path, path, path).first();
+      .bind(path, kinds[0], path, kinds[0], path, kinds[0], path, path, path).first();
     if (!entry) throw new RequestError(404, '找不到文件。');
     contentType = entry.type;
   }
