@@ -132,14 +132,19 @@ async function bootstrap(request, env) {
   const admin = viewerRole(request, env) !== 'user';
   // 示例动物档案与示例观察写在前端 data.js，由服务端开关控制是否下发（WILDLIFE_DEMO_DATA=0 时关闭）。
   const demo = env.WILDLIFE_DEMO_DATA !== '0';
-  const [animals, visits, bookmarks, edits] = await env.DB.batch([
+  const [animals, latestPhotos, visits, bookmarks, edits] = await env.DB.batch([
     env.DB.prepare(`SELECT ${animalFields}, (owner = ? OR ? = 1) AS editable FROM public_animals ORDER BY creation_order DESC`).bind(viewer, Number(admin)),
+    env.DB.prepare("SELECT animal_id, photo FROM observations WHERE photo <> '' AND kind = ? ORDER BY observed_at DESC, rowid DESC").bind(kinds[0]),
     env.DB.prepare(`SELECT o.id, o.animal_id, o.category, o.species, o.area, o.kind, o.note, o.photo, o.observed_at, o.media, o.media_type, o.tags, o.thumb, (o.owner = ?) AS mine, (o.owner = ? OR ? = 1) AS editable,
       COALESCE(NULLIF(u.nickname, ''), u.username) AS author, COALESCE(u.avatar, '') AS author_avatar
       FROM observations o LEFT JOIN users u ON u.id = o.owner WHERE o.kind = ? ORDER BY o.observed_at DESC, o.rowid DESC`).bind(viewer, viewer, Number(admin), kinds[0]),
     env.DB.prepare('SELECT animal_id FROM bookmarks WHERE owner = ?').bind(viewer),
     env.DB.prepare("SELECT observation_id, status FROM observation_edits WHERE requester = ? AND status = 'pending'").bind(viewer),
   ]);
+  // 档案展示照片 = 该个体最新的照片观察记录的照片；没有照片记录时回退到档案自存照片。
+  // 这样后续的视频/文字记录不会把档案图片覆盖为空白。
+  const latestPhoto = new Map();
+  for (const row of latestPhotos.results) if (!latestPhoto.has(row.animal_id)) latestPhoto.set(row.animal_id, row.photo);
   // 后台为缺少封面的旧视频补做转码与封面（需要服务器装有 ffmpeg；videoJobs 自动去重）。
   try {
     const bare = await env.DB.prepare("SELECT media FROM observations WHERE media <> '' AND media_type LIKE 'video/%' AND thumb = ''").all();
@@ -148,7 +153,7 @@ async function bootstrap(request, env) {
     // 扫描失败不影响主流程。
   }
   return json({
-    animals: animals.results.map(animal => ({ ...animal, tags: storedTags(animal.tags) })),
+    animals: animals.results.map(animal => ({ ...animal, tags: storedTags(animal.tags), photo: latestPhoto.get(animal.id) || animal.photo })),
     visits: visits.results.map(visit => ({ ...visit, tags: storedTags(visit.tags) })),
     bookmarks: bookmarks.results.map(row => row.animal_id).filter(id => (demo && sampleIds.has(id)) || animals.results.some(animal => animal.id === id)),
     edits: edits.results,
