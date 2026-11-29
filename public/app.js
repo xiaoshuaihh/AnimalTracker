@@ -29,6 +29,7 @@ const paths = {
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
   star: '<path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   home: '<path d="m3 10.5 9-7.5 9 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20Z"/>',
   discover: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8z"/>',
@@ -46,10 +47,11 @@ const plusButton = document.querySelector('[data-action=plus-menu]');
 const animalIcons = { 猫: 'cat', 狗: 'dog', 鸟类: 'bird', 蛇: 'snake' };
 const state = {
   animals: [...samples], visits: [...sampleVisits], bookmarks: [], signedIn: false, username: '', nickname: '', avatar: '', admin: false, coreAdmin: false,
-  area: '', filter: '', species: '', mapFloating: false, mapPos: null, allVisits: false, loadError: '',
+  area: '', filter: '', mapFloating: false, mapPos: null, allVisits: false, loadError: '',
   events: null, eventError: '', eventLoading: false,
   me: undefined, meError: '', person: null, personError: '', fundraisers: [], edits: [],
   permissions: {}, onboarding: false, collectionExpanded: false, achievementsExpanded: false,
+  searchQuery: '', searchCategory: '', searchHistory: [], searchMatches: null, searchPage: 1, searchLoading: false,
 };
 let exploreMap = null;
 let profileMap = null;
@@ -116,7 +118,7 @@ const categoryNames = () => [...new Set([...categories, ...state.animals.map(ani
 const formatDate = date => new Intl.DateTimeFormat('zh-CN', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Shanghai' }).format(new Date(date));
 const personHandle = () => /^#person\/([a-z0-9_-]{3,24})$/.exec(location.hash)?.[1];
 const selectedTab = () => personHandle() ? 'person' :
-  ['home','animals','discover','mine','events'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+  ['home','animals','discover','mine','events','search'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 
 async function api(path, body) {
   const multipart = body instanceof FormData;
@@ -145,6 +147,7 @@ async function refresh() {
       edits: data.edits || [],
       loadError: '',
     });
+    if (state.searchQuery.trim()) state.searchMatches = searchMatches(state.searchQuery, state.searchCategory);
   } catch {
     state.loadError = '暂时无法同步校园观察，页面仍可浏览示例记录。';
   }
@@ -252,8 +255,7 @@ function speciesFor(category) {
 }
 
 function filteredVisits() {
-  return state.visits.filter(visit => (!state.filter || visit.category === state.filter)
-    && (!state.species || sightingSpecies(visit) === state.species));
+  return state.visits.filter(visit => !state.filter || visit.category === state.filter);
 }
 
 function animalCard(animal) {
@@ -283,17 +285,13 @@ function home() {
   const filtered = filteredVisits();
   const visible = filtered.filter(visit => !state.area || placementOf(visit) === state.area);
   const displayed = state.allVisits ? visible : visible.slice(0, 3);
-  const species = speciesFor(state.filter);
   const chips = [['','全部','filter'], ...categoryNames().map(name => [name,name,categoryIcon(name)])];
-  const mapHint = state.species ? '虚线连接同一个体按时间排列的目击点。' : '点击标记查看地点和记录，地图可缩放、拖动。';
+  const mapHint = '点击标记查看地点和记录，地图可缩放、拖动。';
   return `${state.loadError ? `<p class="empty" role="status">${esc(state.loadError)} <button class="text-button" data-action="refresh">重试</button></p>` : ''}
   <div class="explore-grid">
     <section class="panel">
       <div class="panel-header"><div><h2>校园动物行动轨迹</h2><p>${mapHint}</p></div></div>
       <div class="chips" aria-label="筛选动物类别">${chips.map(([key,name,symbol]) => `<button class="chip" data-action="filter" data-value="${esc(key)}" aria-pressed="${state.filter === key}">${icon(symbol)}${esc(name)}</button>`).join('')}</div>
-      <div class="species-filter"><label for="map-species">物种</label><select id="map-species">
-        <option value="">全部物种</option>${species.map(name => `<option value="${esc(name)}"${state.species === name ? ' selected' : ''}>${esc(name)}</option>`).join('')}
-      </select></div>
       ${state.mapFloating ? `<div class="map-placeholder"><span class="placeholder-icon">${icon('map')}</span><span>地图已缩为小窗，拖动小窗标题栏可以移动位置。</span><button class="text-button" data-action="map-toggle">${icon('expand')}还原完整地图</button></div>` : mapView(filtered)}
       ${button('我要记录神奇动物','camera','record','primary home-record')}
       ${filtered.length ? '' : '<p class="empty map-empty">当前筛选暂无目击点。</p>'}
@@ -851,8 +849,184 @@ function catFundraiser(animal) {
     '<p class="hint">暂无已核实的义卖商品。义卖开放后，所得将全部用于改善校园动物生活。</p>'}</section>`;
 }
 
+// ===== 搜索页 =====
+const SEARCH_PAGE_SIZE = 10;
+
+function loadSearchHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('wildlife-search-history') || '[]');
+    state.searchHistory = Array.isArray(saved) ? saved.filter(item => typeof item === 'string').slice(0, 10) : [];
+  } catch {
+    state.searchHistory = [];
+  }
+}
+
+function saveSearchHistory() {
+  try { localStorage.setItem('wildlife-search-history', JSON.stringify(state.searchHistory)); } catch {}
+}
+
+function rememberSearch(query) {
+  state.searchHistory = [query, ...state.searchHistory.filter(item => item !== query)].slice(0, 10);
+  saveSearchHistory();
+}
+
+function removeSearchHistory(query) {
+  state.searchHistory = state.searchHistory.filter(item => item !== query);
+  saveSearchHistory();
+}
+
+// 相关性评分：整段包含得分最高，否则按字符覆盖率（0~1）评分；覆盖率 >= 0.5 才展示。
+function searchScore(query, text) {
+  if (!query || !text) return 0;
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  if (t.includes(q)) return 1.25;
+  const chars = [...new Set(q)];
+  const matched = chars.filter(char => t.includes(char)).length;
+  return matched / chars.length;
+}
+
+const searchableFields = visit => {
+  const animal = findAnimal(visit.animal_id);
+  return [
+    animal?.name || '',
+    visit.category || '',
+    sightingTag(visit) || '',
+    [...(visit.tags || []), ...(animal?.tags || [])].join(' '),
+    findArea(visit.area)?.name || '',
+    visit.note || '',
+  ];
+};
+
+function searchMatches(query, category) {
+  return state.visits
+    .filter(visit => !category || visit.category === category)
+    .map(visit => ({ visit, score: Math.max(...searchableFields(visit).map(text => searchScore(query, text))) }))
+    .filter(item => item.score >= 0.5)
+    .sort((a, b) => b.score - a.score || b.visit.observed_at.localeCompare(a.visit.observed_at));
+}
+
+function runSearch() {
+  const query = state.searchQuery.trim();
+  state.searchMatches = query ? searchMatches(query, state.searchCategory) : null;
+  state.searchPage = 1;
+  state.searchLoading = false;
+}
+
+function commitSearch() {
+  const input = document.querySelector('#search-input');
+  state.searchQuery = input?.value ?? state.searchQuery;
+  const query = state.searchQuery.trim();
+  if (query) rememberSearch(query);
+  runSearch();
+  updateSearchDOM();
+}
+
+function searchResultRow(visit) {
+  const animal = findAnimal(visit.animal_id);
+  const title = animal?.name || sightingTag(visit) || visit.category;
+  const tags = [...new Set([...(visit.tags || []), ...(animal?.tags || [])])];
+  return `<button type="button" class="search-result" data-action="visit" data-value="${esc(visit.id)}">
+    ${visit.photo ? picture(visit.photo, title) : `<span class="no-photo">${icon(formatInfo[visitFormat(visit)][1])}</span>`}
+    <span class="search-result-body">
+      <strong>${esc(title)}${visit.demo ? ' <span class="pill">示例</span>' : ''}</strong>
+      <small>${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}${tags.length ? ' · 标签：' + esc(tags.join('、')) : ''}</small>
+      <small class="search-result-meta">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')} · ${formatDate(visit.observed_at)}</small>
+      ${visit.note ? `<small class="search-result-note">${esc(visit.note)}</small>` : ''}
+    </span>
+  </button>`;
+}
+
+function searchHistoryHTML() {
+  const history = state.searchHistory;
+  return `<section class="search-history">
+    <div class="search-history-head"><strong>历史记录</strong>${history.length ? `<button type="button" class="text-button" data-action="search-history-clear">${icon('close')}全部删除</button>` : ''}</div>
+    ${history.length ? `<ul>${history.map(item => `<li>
+      <button type="button" class="history-row" data-action="search-history" data-value="${esc(item)}">${icon('clock')}<span>${esc(item)}</span></button>
+      <button type="button" class="history-del" data-action="search-history-del" data-value="${esc(item)}" aria-label="删除历史记录：${esc(item)}">${icon('close')}</button>
+    </li>`).join('')}</ul>` : '<p class="hint">暂无历史记录</p>'}
+  </section>`;
+}
+
+function searchScrollHTML() {
+  const query = state.searchQuery.trim();
+  if (!query) return searchHistoryHTML();
+  const results = state.searchMatches || [];
+  const visible = results.slice(0, state.searchPage * SEARCH_PAGE_SIZE);
+  const done = results.length > 0 && visible.length >= results.length;
+  return `<section class="search-results">
+    ${visible.length ? `<div class="search-result-list">${visible.map(item => searchResultRow(item.visit)).join('')}</div>` : '<p class="empty">没有找到匹配的观察记录。</p>'}
+    ${done ? '<p class="search-end">已经到底啦~</p>' : `<div class="search-more" id="search-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.searchLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`}
+  </section>`;
+}
+
+function updateSearchDOM() {
+  const page = document.querySelector('.search-page');
+  if (!page) return;
+  const scroll = page.querySelector('.search-scroll');
+  if (scroll) scroll.innerHTML = searchScrollHTML();
+  setupSearchObserver();
+}
+
+const searchObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) loadMoreSearch();
+}, { rootMargin: '140px' }) : null;
+
+function setupSearchObserver() {
+  if (!searchObserver) return;
+  searchObserver.disconnect();
+  const sentinel = document.querySelector('#search-more');
+  if (sentinel) searchObserver.observe(sentinel);
+}
+
+function loadMoreSearch() {
+  if (!state.searchMatches || state.searchLoading) return;
+  const total = state.searchMatches.length;
+  if (state.searchPage * SEARCH_PAGE_SIZE >= total) return;
+  state.searchLoading = true;
+  updateSearchDOM();
+  setTimeout(() => {
+    state.searchPage += 1;
+    state.searchLoading = false;
+    updateSearchDOM();
+  }, 450);
+}
+
+function onSearchInput() {
+  const input = document.querySelector('#search-input');
+  if (!input) return;
+  state.searchQuery = input.value;
+  const clear = document.querySelector('#search-clear');
+  if (clear) clear.hidden = !input.value;
+  runSearch();
+  updateSearchDOM();
+}
+
+function searchPage() {
+  const categories = categoryNames().filter(name => name !== '待确认');
+  return `<section class="search-page">
+    <div class="search-top">
+      <button type="button" class="search-back" data-action="search-back" aria-label="返回">${icon('back')}</button>
+      <div class="search-input-wrap">
+        <input id="search-input" type="search" enterkeyhint="search" placeholder="搜索动物、标签、地点、备注" value="${esc(state.searchQuery)}" autocomplete="off">
+        <button type="button" class="search-clear" id="search-clear" data-action="search-clear" aria-label="清空搜索" ${state.searchQuery ? '' : 'hidden'}>${icon('close')}</button>
+      </div>
+      <button type="button" class="search-go" data-action="search-go">搜索</button>
+    </div>
+    <label class="search-cat">${icon('filter')}<select id="search-category">
+      <option value="" ${state.searchCategory ? '' : 'selected'}>全部动物</option>
+      ${categories.map(name => `<option value="${esc(name)}" ${state.searchCategory === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+    </select></label>
+    <div class="search-scroll">${searchScrollHTML()}</div>
+  </section>`;
+}
+
+let lastTab = '';
+
 function render() {
   const active = selectedTab();
+  const prevTab = lastTab;
+  lastTab = active;
   for (const tab of document.querySelectorAll('[data-tab]')) {
     if (tab.dataset.tab === active) tab.setAttribute('aria-current','page');
     else tab.removeAttribute('aria-current');
@@ -860,7 +1034,7 @@ function render() {
   const search = document.querySelector('#animal-search')?.value ?? '';
   // 探索页地图容器跨渲染保留，避免反复重建地图引擎。
   const preserved = main.querySelector('.map-host[data-map=explore]');
-  main.innerHTML = active === 'animals' ? animalsPage() : active === 'discover' ? discoverPage() : active === 'mine' ? minePage() : active === 'events' ? eventsPage() : active === 'person' ? personPage() : home();
+  main.innerHTML = active === 'animals' ? animalsPage() : active === 'discover' ? discoverPage() : active === 'mine' ? minePage() : active === 'events' ? eventsPage() : active === 'person' ? personPage() : active === 'search' ? searchPage() : home();
   if (preserved) {
     const slot = main.querySelector('.map-slot');
     if (slot) slot.replaceChildren(preserved);
@@ -871,7 +1045,7 @@ function render() {
     exploreMap?.resize?.();
     renderSightings(exploreMap, filteredVisits(), {
       selectedArea: state.area,
-      tracks: state.species ? trackPoints(filteredVisits()) : [],
+      tracks: [],
       pinBuilder: pinElement,
     });
   }
@@ -879,6 +1053,14 @@ function render() {
   if (searchBox && search) {
     searchBox.value = search;
     filterAnimals(search);
+  }
+  if (active === 'search') {
+    const input = document.querySelector('#search-input');
+    if (input) {
+      setupSearchObserver();
+      // 进入搜索页时自动聚焦搜索框（移动端会自动弹出键盘）；上滑页面收起键盘后再次点击仍会重新聚焦。
+      if (prevTab !== 'search') requestAnimationFrame(() => input.focus());
+    }
   }
 }
 
@@ -1761,7 +1943,6 @@ async function saveObservation(form) {
     } else {
       state.area = chosen.custom ? '' : fields.area;
       state.filter = '';
-      state.species = '';
       state.allVisits = false;
       location.hash = 'home';
       await refresh();
@@ -1829,10 +2010,21 @@ function placeFloatingMap() {
 }
 
 document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+loadSearchHistory();
 // 记录弹窗是否由指针操作打开：关闭后清除焦点恢复产生的 focus-visible 边框。
 let dialogPointerOpened = false;
+// 搜索页：上滑历史记录/结果列表时收起键盘（再次点击搜索框会重新聚焦弹出）。
+document.addEventListener('touchmove', event => {
+  if (selectedTab() !== 'search') return;
+  const input = document.querySelector('#search-input');
+  if (input && document.activeElement === input && event.target.closest('.search-scroll')) input.blur();
+}, { passive: true });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !plusMenu.hidden) closePlusMenu();
+  if (event.key === 'Enter' && event.target.id === 'search-input') {
+    commitSearch();
+    event.target.blur();
+  }
 });
 document.addEventListener('click', event => {
   const trigger = event.target.closest('[data-action]');
@@ -1863,11 +2055,33 @@ document.addEventListener('click', event => {
     case 'admin-remove-observation': removeObservation(value, trigger); break;
     case 'admin-role': setUserRole(value, trigger); break;
     case 'visit-edit': showEditVisit(state.visits.find(visit => visit.id === value)); break;
-    case 'search': notify('搜索功能即将上线。'); break;
+    case 'search': location.hash = '#search'; break;
+    case 'search-back': if (history.length > 1) history.back(); else location.hash = '#home'; break;
+    case 'search-go': commitSearch(); break;
+    case 'search-clear': {
+      const input = document.querySelector('#search-input');
+      if (input) input.value = '';
+      state.searchQuery = '';
+      state.searchMatches = null;
+      state.searchPage = 1;
+      render();
+      document.querySelector('#search-input')?.focus();
+      break;
+    }
+    case 'search-history': state.searchQuery = value; runSearch(); rememberSearch(value); render(); break;
+    case 'search-history-del': removeSearchHistory(value); render(); break;
+    case 'search-history-clear': {
+      if (!state.searchHistory.length || window.confirm('确定清空全部搜索历史？')) {
+        state.searchHistory = [];
+        saveSearchHistory();
+        render();
+      }
+      break;
+    }
     case 'tag-toggle': toggleTag(trigger.closest('form'), value); break;
     case 'tag-add': addTag(trigger.closest('form')); break;
     case 'close': modal.close(); break;
-    case 'filter': state.filter = value; state.species = ''; state.area = ''; state.allVisits = false; render(); break;
+    case 'filter': state.filter = value; state.area = ''; state.allVisits = false; render(); break;
     case 'new-animal': showRecord('', 'animal'); break;
     case 'profile-point': showVisit(state.visits.find(visit => visit.id === trigger.dataset.visit)); break;
     case 'event-record': showRecord('', 'incident'); break;
@@ -1901,17 +2115,15 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('input', event => {
   if (event.target.id === 'animal-search') filterAnimals(event.target.value);
+  if (event.target.id === 'search-input') onSearchInput();
 });
 document.addEventListener('change', event => {
   const field = event.target;
   if (field.id === 'avatar-file') { setAvatar(field.files[0], field.form); return; }
   if (field.id === 'account-avatar-file') { setAccountAvatar(field.files[0], field.form); return; }
-  if (field.id === 'map-species') {
-    state.species = field.value;
-    state.area = '';
-    state.allVisits = false;
-    render();
-    document.querySelector('#map-species')?.focus({preventScroll:true});
+  if (field.id === 'search-category') {
+    state.searchCategory = field.value;
+    if (state.searchQuery.trim()) { runSearch(); updateSearchDOM(); }
     return;
   }
   const form = field.closest('#record-form');
