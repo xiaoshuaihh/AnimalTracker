@@ -365,14 +365,32 @@ function setupDiscoverObserver() {
 
 function loadMoreDiscover() {
   if (state.discoverLoading) return;
-  const total = discoverVisits().length;
+  const all = discoverVisits();
+  const total = all.length;
   if (state.discoverPage * DISCOVER_PAGE_SIZE >= total) return;
   state.discoverLoading = true;
-  render();
+  const more = document.querySelector('#discover-more');
+  if (more) more.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>加载中…</span>';
   setTimeout(() => {
     state.discoverPage += 1;
     state.discoverLoading = false;
-    render();
+    // 增量追加，避免整页重建导致页面跳动。
+    const feed = document.querySelector('.discover-feed');
+    if (feed) {
+      const start = (state.discoverPage - 1) * DISCOVER_PAGE_SIZE;
+      const batch = all.slice(start, state.discoverPage * DISCOVER_PAGE_SIZE);
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = batch.map(discoverRow).join('');
+      feed.append(...wrapper.children);
+      warmRenderedMedia(wrapper);
+    }
+    const end = state.discoverPage * DISCOVER_PAGE_SIZE >= total;
+    const slot = document.querySelector('#discover-more');
+    if (slot) {
+      if (end) slot.outerHTML = '<p class="search-end">已经到底啦~</p>';
+      else slot.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>继续下滑加载更多</span>';
+    }
+    setupDiscoverObserver();
   }, 450);
 }
 
@@ -1022,11 +1040,28 @@ function loadMoreSearch() {
   const total = state.searchMatches.length;
   if (state.searchPage * SEARCH_PAGE_SIZE >= total) return;
   state.searchLoading = true;
-  updateSearchDOM();
+  const more = document.querySelector('#search-more');
+  if (more) more.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>加载中…</span>';
   setTimeout(() => {
     state.searchPage += 1;
     state.searchLoading = false;
-    updateSearchDOM();
+    // 增量追加，避免整页重建导致页面跳动。
+    const list = document.querySelector('.search-result-list');
+    if (list) {
+      const start = (state.searchPage - 1) * SEARCH_PAGE_SIZE;
+      const batch = state.searchMatches.slice(start, state.searchPage * SEARCH_PAGE_SIZE);
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = batch.map(item => searchResultRow(item.visit)).join('');
+      list.append(...wrapper.children);
+      warmRenderedMedia(wrapper);
+    }
+    const end = state.searchPage * SEARCH_PAGE_SIZE >= total;
+    const slot = document.querySelector('#search-more');
+    if (slot) {
+      if (end) slot.outerHTML = '<p class="search-end">已经到底啦~</p>';
+      else slot.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>继续下滑加载更多</span>';
+    }
+    setupSearchObserver();
   }, 450);
 }
 
