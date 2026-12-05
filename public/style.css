@@ -204,7 +204,9 @@ main{padding-top:12px}
 .discover-head time{font-size:12px;color:var(--muted);white-space:nowrap}
 .discover-note{font-size:15px;line-height:1.6;overflow-wrap:anywhere}
 .discover-photo{height:auto;max-height:none;border-radius:12px}
-.discover-foot{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.discover-foot{display:flex;align-items:center;justify-content:space-between;gap:9px;font-size:13px;color:var(--muted)}
+.discover-foot-left{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+.discover-foot .text-button{flex:none}
 .discover-foot .pill{font-size:12px}
 .discover-foot .pill .icon{width:13px;height:13px}
 .discover-area{display:inline-flex;align-items:center;gap:4px}

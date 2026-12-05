@@ -385,9 +385,11 @@ function discoverRow(visit) {
     ${visit.note ? `<p class="discover-note">${esc(visit.note)}</p>` : ''}
     ${attachment}
     <footer class="discover-foot">
-      <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</span>
-      ${animal ? `<span class="pill tag-pill discover-animal-name" title="${esc(animal.name)}">${esc(animal.name)}</span>` : ''}
-      ${formatMark(visitFormat(visit), true)}
+      <div class="discover-foot-left">
+        <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</span>
+        ${animal ? `<span class="pill tag-pill discover-animal-name" title="${esc(animal.name)}">${esc(animal.name)}</span>` : ''}
+        ${formatMark(visitFormat(visit), true)}
+      </div>
       ${animal ? `<button class="text-button" data-action="animal" data-value="${esc(animal.id)}">${icon('book')}查看档案</button>` : ''}
     </footer>
   </article>`;
