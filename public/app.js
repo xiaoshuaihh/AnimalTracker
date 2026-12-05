@@ -954,7 +954,8 @@ function personPage() {
 }
 
 function catFundraiser(animal) {
-  if (animal.category !== '猫') return '';
+  // 义卖由服务端 WILDLIFE_FUNDRAISERS=1 开启；未开启（null）时整栏不显示。
+  if (animal.category !== '猫' || !state.fundraisers) return '';
   const products = state.fundraisers.filter(item => item.animalId === animal.id);
   const money = new Intl.NumberFormat('zh-CN', {style:'currency',currency:'CNY'});
   return `<section class="fundraiser"><h3>校园动物义卖</h3>${products.length ?

@@ -152,12 +152,14 @@ async function bootstrap(request, env) {
   } catch {
     // 扫描失败不影响主流程。
   }
+  // 义卖接口由 WILDLIFE_FUNDRAISERS=1 开启；未开启时返回 null，猫档案不显示「校园动物义卖」栏。
+  const fundraisersEnabled = env.WILDLIFE_FUNDRAISERS === '1';
   return json({
     animals: animals.results.map(animal => ({ ...animal, tags: storedTags(animal.tags), photo: latestPhoto.get(animal.id) || animal.photo })),
     visits: visits.results.map(visit => ({ ...visit, tags: storedTags(visit.tags) })),
     bookmarks: bookmarks.results.map(row => row.animal_id).filter(id => (demo && sampleIds.has(id)) || animals.results.some(animal => animal.id === id)),
     edits: edits.results,
-    fundraisers: fundraiserCatalog(env),
+    fundraisers: fundraisersEnabled ? fundraiserCatalog(env) : null,
     signedIn: !!viewer, local: !!env.LOCAL_DEMO, demo,
   });
 }
