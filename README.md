@@ -30,7 +30,8 @@ The Chinese University of Hong Kong, Shenzhen
 
 ### AI 工具与分工
 
-- **Codex** 用于自然语言协作，把团队提出的需求、界面修改和交互反馈落实为代码并辅助检查。团队提供校园使用场景、功能取舍和交互要求。
+- **Codex** 仅用于生成项目初版代码。
+- **VS Code 中的 Cline 插件与 DeepSeek API** 用于全部后续代码迭代。团队提出功能需求与交互调整，将试用反馈整理为修改任务，由 Cline 调用 DeepSeek API 实现。
 - **ImageGen** 用于生成内置示例动物图片。示例记录为虚构数据，界面有示例标记。
 - 当前版本由用户手动选择类别、标签和关联个体。早期试验的 AI 图片识别已从本分支移除。
 
@@ -63,7 +64,8 @@ Incident details and photos are available to the submitter, approved accounts, a
 
 ### AI tools and team contributions
 
-- **Codex** supported development through natural-language collaboration, including implementing requirements and interaction changes and helping check the resulting code. The team supplied campus use cases, feature decisions, and interaction requirements.
+- **Codex** was used only to generate the initial codebase.
+- **The Cline extension for VS Code and the DeepSeek API** were used for all subsequent code iterations. The team defined feature and interaction changes and turned tester feedback into revision tasks. Cline called the DeepSeek API to implement them.
 - **ImageGen** generated the sample animal photos. The sample sightings are fictional and labeled in the interface.
 - In the current version, users supply animal categories, tags, and individual matches. The early AI image-identification experiment was removed from this branch.
 
