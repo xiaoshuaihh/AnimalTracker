@@ -192,7 +192,10 @@ main{padding-top:12px}
 .discover-title{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .discover-feed{display:grid;gap:14px;margin-top:14px}
 .discover-card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px 17px;display:grid;gap:11px}
-.discover-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.discover-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.discover-head-meta{display:grid;justify-items:end;gap:3px;min-width:0;text-align:right}
+.discover-head-meta .discover-area{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.discover-animal-name{max-width:9em;overflow:hidden;text-overflow:ellipsis}
 .author{display:flex;align-items:center;gap:9px;min-width:0}
 .author-avatar{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:var(--soft);color:var(--forest);overflow:hidden;flex:none}
 .author-avatar img{width:100%;height:100%}

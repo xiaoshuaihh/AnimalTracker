@@ -376,13 +376,17 @@ function discoverRow(visit) {
     : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls playsinline preload="metadata" poster="${esc(visit.thumb)}" src="${esc(visit.media)}"></video>`
     : visit.media_type?.startsWith('audio/') ? `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}"></audio>` : '';
   return `<article class="discover-card">
-    <header class="discover-head">${author}<time>${formatDate(visit.observed_at)}</time></header>
+    <header class="discover-head">${author}
+      <div class="discover-head-meta">
+        <time>${formatDate(visit.observed_at)}</time>
+        <span class="discover-area">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')}</span>
+      </div>
+    </header>
     ${visit.note ? `<p class="discover-note">${esc(visit.note)}</p>` : ''}
     ${attachment}
     <footer class="discover-foot">
       <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</span>
-      ${(visit.tags || []).map(tag => `<span class="pill tag-pill">${esc(tag)}</span>`).join('')}
-      <span class="discover-area">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')}</span>
+      ${animal ? `<span class="pill tag-pill discover-animal-name" title="${esc(animal.name)}">${esc(animal.name)}</span>` : ''}
       ${formatMark(visitFormat(visit), true)}
       ${animal ? `<button class="text-button" data-action="animal" data-value="${esc(animal.id)}">${icon('book')}查看档案</button>` : ''}
     </footer>
