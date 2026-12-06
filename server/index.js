@@ -55,6 +55,32 @@ const storedJson = value => {
   }
 };
 
+// 喵星（已去世）标签：档案可记录前往喵星的日期（选填，YYYY-MM-DD）。
+const meowText = date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+  return match ? `已于${match[1]}年${Number(match[2])}月${Number(match[3])}日前往喵星` : '已前往喵星';
+};
+
+// 仅当选中「喵星」标签时保留日期；无标签或未填日期返回 ''。
+function meowStarDate(input, tags) {
+  if (!tags.includes('喵星')) return '';
+  const value = field(input.meowStarDate, 10);
+  if (!value) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match || new Date(Date.UTC(+match[1], +match[2] - 1, +match[3])).toISOString().slice(0, 10) !== value) {
+    throw new RequestError(400, '请填写有效的喵星入住日期。');
+  }
+  return value;
+}
+
+// 观察记录的日期（按上海时区）不得晚于前往喵星的日期。
+function assertObservedBeforeMeow(observedAt, date) {
+  if (!date) return;
+  if (new Date(+new Date(observedAt) + 8 * 3600_000).toISOString().slice(0, 10) > date) {
+    throw new RequestError(400, `这只猫${meowText(date)}，观察时间不能晚于该日期。`);
+  }
+}
+
 function requireViewer(request) {
   const viewer = request.headers.get('oai-authenticated-user-id');
   if (!viewer) throw new RequestError(401, '请先登录，再发布记录或收藏档案。');
@@ -124,7 +150,7 @@ async function payload(request) {
   }
 }
 
-const animalFields = 'id, name, category, species, features, personality, likes, gender, health, tags, photo';
+const animalFields = 'id, name, category, species, features, personality, likes, gender, health, tags, photo, meow_star_date';
 const visitFields = 'id, animal_id, category, species, area, kind, note, photo, observed_at, media, media_type, tags, thumb, contact';
 
 async function bootstrap(request, env) {
@@ -209,13 +235,16 @@ async function record(request, env, incident = false) {
     animalId = id;
   } else if (match && match !== 'unknown') {
     existing = samples.find(animal => animal.id === match)
-      || await env.DB.prepare('SELECT id, category, species FROM public_animals WHERE id = ?').bind(match).first();
+      || await env.DB.prepare('SELECT id, category, species, meow_star_date FROM public_animals WHERE id = ?').bind(match).first();
     if (!existing) throw new RequestError(404, '找不到选中的动物档案。');
     animalId = existing.id;
     category = existing.category;
     species = existing.species || species;
   }
   category ||= '待确认';
+  // 喵星：新档案带入住日期；已有档案用其存档日期。观察时间不得晚于前往喵星的日期。
+  const meowStar = match === 'new' ? meowStarDate(input, tags) : '';
+  assertObservedBeforeMeow(observed, meowStar || existing?.meow_star_date);
   const photoId = photo ? crypto.randomUUID() : '';
   const link = photo ? '/media/' + photoId : '';
   const mediaId = attachment ? crypto.randomUUID() : '';
@@ -224,9 +253,9 @@ async function record(request, env, incident = false) {
   const thumbLink = thumb ? '/media/' + thumbId : '';
   const statements = [];
   if (match === 'new') {
-    statements.push(env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE id = ?) ON CONFLICT(id) DO NOTHING`).bind(
+    statements.push(env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE id = ?) ON CONFLICT(id) DO NOTHING`).bind(
       id, field(input.name, 40) || '未命名的' + category, category, species, field(input.features, 180),
-      field(input.personality, 140), field(input.likes, 140), field(input.gender, 30), field(input.health, 200), JSON.stringify(tags), link, viewer, id,
+      field(input.personality, 140), field(input.likes, 140), field(input.gender, 30), field(input.health, 200), JSON.stringify(tags), link, meowStar, viewer, id,
     ));
   } else if (existing && !sampleIds.has(existing.id) && link) {
     statements.push(env.DB.prepare("UPDATE animals SET photo = ? WHERE id = ? AND photo = '' AND NOT EXISTS (SELECT 1 FROM observations WHERE id = ?)").bind(link, animalId, id));
@@ -272,8 +301,10 @@ async function editProfile(request, env) {
   const id = field(input.id, 60);
   const name = field(input.name, 40);
   if (!name) throw new RequestError(400, '请填写档案名称。');
-  const result = await env.DB.prepare('UPDATE animals SET name = ?, personality = ?, likes = ?, features = ?, gender = ?, health = ?, tags = ?, species = COALESCE(?, species) WHERE id = ? AND (owner = ? OR ? = 1) AND id IN (SELECT id FROM public_animals)')
-    .bind(name, field(input.personality, 140), field(input.likes, 140), field(input.features, 180), field(input.gender, 30), field(input.health, 200), JSON.stringify(parseTags(input.tags)), typeof input.species === 'string' ? field(input.species, 60) : null, id, viewer, Number(admin)).run();
+  const tags = parseTags(input.tags);
+  const meowStar = meowStarDate(input, tags);
+  const result = await env.DB.prepare('UPDATE animals SET name = ?, personality = ?, likes = ?, features = ?, gender = ?, health = ?, tags = ?, meow_star_date = ?, species = COALESCE(?, species) WHERE id = ? AND (owner = ? OR ? = 1) AND id IN (SELECT id FROM public_animals)')
+    .bind(name, field(input.personality, 140), field(input.likes, 140), field(input.features, 180), field(input.gender, 30), field(input.health, 200), JSON.stringify(tags), meowStar, typeof input.species === 'string' ? field(input.species, 60) : null, id, viewer, Number(admin)).run();
   if (!result.meta.changes) throw new RequestError(404, '只有档案创建者或管理员可以修改该档案。');
   return json({ id });
 }
@@ -289,9 +320,11 @@ async function createAnimal(request, env) {
   if (photo && input.photoConsent !== true) throw new RequestError(400, '请确认这张照片可公开展示。');
   const photoId = photo ? crypto.randomUUID() : '';
   if (photo) await env.BUCKET.put(photoId, photo, { httpMetadata: { contentType: 'image/jpeg' } });
-  await env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+  const tags = parseTags(input.tags);
+  const meowStar = meowStarDate(input, tags);
+  await env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
     id, name, category, field(input.species, 60), field(input.features, 180),
-    field(input.personality, 140), field(input.likes, 140), field(input.gender, 30), field(input.health, 200), JSON.stringify(parseTags(input.tags)), photo ? '/media/' + photoId : '', viewer,
+    field(input.personality, 140), field(input.likes, 140), field(input.gender, 30), field(input.health, 200), JSON.stringify(tags), photo ? '/media/' + photoId : '', meowStar, viewer,
   ).run();
   return json({ id }, 201);
 }
@@ -522,10 +555,11 @@ function editFields(input, category) {
   const customArea = typeof area === 'string' && area.startsWith('custom:') && area.length > 7;
   if (!(customArea || areas.some(item => item.id === area))) throw new RequestError(400, '请选择校园区域。');
   const match = ['unknown', 'existing', 'new'].includes(input.match) ? input.match : 'unknown';
+  const tags = parseTags(input.tags);
   const fields = {
     observedAt: observed.toISOString(),
     area,
-    tags: parseTags(input.tags),
+    tags,
     note: field(input.note, 400),
     match,
     animalId: match === 'existing' ? field(input.animalId, 60) : '',
@@ -535,6 +569,7 @@ function editFields(input, category) {
     likes: field(input.likes, 140),
     gender: field(input.gender, 30),
     health: field(input.health, 200),
+    meowStarDate: meowStarDate(input, tags),
   };
   if (match === 'existing' && !fields.animalId) throw new RequestError(400, '请选择关联的动物档案。');
   if (match === 'new' && !category) throw new RequestError(400, '请确认动物类别。');
@@ -545,15 +580,17 @@ async function applyObservationEdit(env, id, visit, fields) {
   let animalId = null;
   if (fields.match === 'existing') {
     const existing = samples.find(animal => animal.id === fields.animalId)
-      || await env.DB.prepare('SELECT id FROM public_animals WHERE id = ?').bind(fields.animalId).first();
+      || await env.DB.prepare('SELECT id, meow_star_date FROM public_animals WHERE id = ?').bind(fields.animalId).first();
     if (!existing) throw new RequestError(404, '找不到选中的动物档案。');
     animalId = existing.id;
+    assertObservedBeforeMeow(fields.observedAt, existing.meow_star_date);
   } else if (fields.match === 'new') {
     animalId = crypto.randomUUID();
-    await env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+    await env.DB.prepare(`INSERT INTO animals (${animalFields}, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
       animalId, fields.name || '未命名的' + visit.category, visit.category, visit.species || '', fields.features,
-      fields.personality, fields.likes, fields.gender, fields.health, JSON.stringify(fields.tags), '', visit.owner,
+      fields.personality, fields.likes, fields.gender, fields.health, JSON.stringify(fields.tags), '', fields.meowStarDate, visit.owner,
     ).run();
+    assertObservedBeforeMeow(fields.observedAt, fields.meowStarDate);
   }
   await env.DB.prepare('UPDATE observations SET observed_at = ?, area = ?, note = ?, tags = ?, animal_id = ? WHERE id = ?')
     .bind(fields.observedAt, fields.area, fields.note, JSON.stringify(fields.tags), animalId, id).run();

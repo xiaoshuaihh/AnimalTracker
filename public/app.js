@@ -115,6 +115,17 @@ const placementLabel = id => {
 const sightingSpecies = visit => findAnimal(visit.animal_id)?.species || visit.species;
 // 展示用：优先显示档案的第一个标签，其次历史物种快照。
 const sightingTag = visit => (findAnimal(visit.animal_id)?.tags || [])[0] || sightingSpecies(visit);
+// 喵星（已去世）标签：标签文字灰色、档案照片转灰、健康状况下方显示前往喵星日期。
+const MEOW_STAR = '喵星';
+const hasMeowStar = animal => (animal?.tags || []).includes(MEOW_STAR);
+const meowText = date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+  return match ? `已于${match[1]}年${Number(match[2])}月${Number(match[3])}日前往喵星` : '已前往喵星';
+};
+const tagText = tag => tag === MEOW_STAR ? `<span class="meow-tag">${esc(tag)}</span>` : esc(tag);
+const tagList = tags => (tags || []).map(tagText).join('、');
+// 喵星入住日期（选填）：仅选中「喵星」标签时显示。
+const meowDateField = (value = '') => `<label class="field meow-date-field" hidden><span>喵星入住日期（选填）</span><input type="date" name="meowStarDate" value="${esc(value)}"></label>`;
 const isEvent = visit => visit.kind !== kinds[0];
 const categoryIcon = name => Object.hasOwn(animalIcons, name) ? animalIcons[name] : 'paw';
 const categoryNames = () => [...new Set([...categories, ...state.animals.map(animal => animal.category), ...state.visits.map(visit => visit.category)])];
@@ -278,9 +289,9 @@ function animalCard(animal) {
   const count = state.visits.filter(visit => visit.animal_id === animal.id).length;
   return `<article class="animal-card">
     <button type="button" class="card-open" data-action="animal" data-value="${esc(animal.id)}">
-      ${picture(animal.photo, animal.name, 'cover')}
+      ${picture(animal.photo, animal.name, 'cover' + (hasMeowStar(animal) ? ' grayscale' : ''))}
       <span class="pill card-tag">${esc(animal.category)}${animal.demo ? ' · 示例' : ''}</span>
-      <span class="card-body" style="display:block"><strong>${esc(animal.name)}</strong><small>${esc((animal.tags || [])[0] || '暂无标签')} · ${count} 次观察</small></span>
+      <span class="card-body" style="display:block"><strong>${esc(animal.name)}</strong><small>${tagText((animal.tags || [])[0] || '暂无标签')} · ${count} 次观察</small></span>
     </button>
     <button type="button" class="save-button" aria-label="${saved ? '取消收藏' : '收藏'}${esc(animal.name)}" aria-pressed="${saved}" data-action="bookmark" data-value="${esc(animal.id)}">${icon('bookmark')}</button>
   </article>`;
@@ -318,7 +329,7 @@ function tagFilterHTML() {
   const options = [['', '全部'], ...tags.map(tag => [tag, tag]), ['__none__', '无标签']];
   return `<div class="tag-filter">
     <div class="tag-filter-chips" id="tag-filter-chips" aria-label="按标签筛选">
-      ${options.map(([key, name]) => `<button class="chip" data-action="tag-filter" data-value="${esc(key)}" aria-pressed="${state.tagFilter === key}">${esc(name)}</button>`).join('')}
+      ${options.map(([key, name]) => `<button class="chip${key === MEOW_STAR ? ' meow-chip' : ''}" data-action="tag-filter" data-value="${esc(key)}" aria-pressed="${state.tagFilter === key}">${key === MEOW_STAR ? tagText(name) : esc(name)}</button>`).join('')}
     </div>
     <button type="button" class="tag-filter-toggle" id="tag-filter-toggle" data-action="tag-filter-toggle" aria-label="展开标签" hidden></button>
   </div>`;
@@ -386,7 +397,7 @@ function discoverRow(visit) {
     ${attachment}
     <footer class="discover-foot">
       <div class="discover-foot-left">
-        <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</span>
+        <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + tagText(sightingTag(visit)) : ''}</span>
         ${animal ? `<span class="pill tag-pill discover-animal-name" title="${esc(animal.name)}">${esc(animal.name)}</span>` : ''}
         ${formatMark(visitFormat(visit), true)}
       </div>
@@ -1046,7 +1057,7 @@ function searchResultRow(visit) {
     ${visit.photo ? picture(visit.photo, title) : `<span class="no-photo">${icon(formatInfo[visitFormat(visit)][1])}</span>`}
     <span class="search-result-body">
       <strong>${esc(title)}${visit.demo ? ' <span class="pill">示例</span>' : ''}</strong>
-      <small>${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}${tags.length ? ' · 标签：' + esc(tags.join('、')) : ''}</small>
+      <small>${esc(visit.category)}${sightingTag(visit) ? ' · ' + tagText(sightingTag(visit)) : ''}${tags.length ? ' · 标签：' + tagList(tags) : ''}</small>
       <small class="search-result-meta">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')} · ${formatDate(visit.observed_at)}</small>
       ${visit.note ? `<small class="search-result-note">${esc(visit.note)}</small>` : ''}
     </span>
@@ -1429,12 +1440,13 @@ function showAnimal(animal) {
   const tracks = trackPoints(normal);
   const saved = state.bookmarks.includes(animal.id);
   showDialog(animal.name, `
-    ${picture(animal.photo, animal.name, 'profile-photo')}
+    ${picture(animal.photo, animal.name, 'profile-photo' + (hasMeowStar(animal) ? ' grayscale' : ''))}
     <div class="profile-facts">
       <p><strong>类别</strong>　${esc(animal.category)}</p>
-      <p><strong>标签</strong>　${(animal.tags || []).length ? animal.tags.map(tag => esc(tag)).join('、') : '暂无标签'}</p>
+      <p><strong>标签</strong>　${(animal.tags || []).length ? tagList(animal.tags) : '暂无标签'}</p>
       <p><strong>性别</strong>　${esc(animal.gender || '未知')}</p>
       <p><strong>健康状况</strong>　${esc(animal.health || '待补充')}</p>
+      ${hasMeowStar(animal) ? `<p class="meow-line">${meowText(animal.meow_star_date)}</p>` : ''}
       <p><strong>外观特征</strong>　${esc(animal.features || '待补充')}</p>
       <p><strong>性格</strong>　${esc(animal.personality || '待观察')}</p>
       <p><strong>喜好</strong>　${esc(animal.likes || '待观察')}</p>
@@ -1471,8 +1483,8 @@ function showVisit(visit) {
     <div class="profile-facts"><p>${formatMark(visitFormat(visit))}</p><p><strong>地点</strong>　${esc(findArea(visit.area)?.name)}</p>
       <p><strong>时间</strong>　${formatDate(visit.observed_at)}</p>
       <p><strong>观察类型</strong>　${esc(visit.kind)}</p>
-      <p><strong>动物</strong>　${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</p>
-      <p><strong>标签</strong>　${tags.length ? tags.map(tag => esc(tag)).join('、') : '暂无标签'}</p>
+      <p><strong>动物</strong>　${esc(visit.category)}${sightingTag(visit) ? ' · ' + tagText(sightingTag(visit)) : ''}</p>
+      <p><strong>标签</strong>　${tags.length ? tagList(tags) : '暂无标签'}</p>
       <p><strong>观察备注</strong>　${esc(visit.note || '暂无备注')}</p></div>
     ${animal ? button('查看动物档案','book','animal','primary',animal.id) : ''}
     ${editLine || adminDelete ? `<div class="visit-actions">${editLine}${adminDelete}</div>` : ''}
@@ -1496,6 +1508,7 @@ function showEdit(animal) {
       ${animal.gender && !['公','母'].includes(animal.gender) ? `<option value="${esc(animal.gender)}" selected>${esc(animal.gender)}</option>` : ''}
     </select></label>
     <label class="field"><span>健康状况（选填）</span><input name="health" value="${esc(animal.health)}" maxlength="200" placeholder="例如：已绝育，暂无疾病"></label>
+    ${meowDateField(animal.meow_star_date)}
     <label class="field"><span>外观特征</span><input name="features" value="${esc(animal.features)}" maxlength="180"></label>
     <label class="field"><span>性格</span><textarea name="personality" maxlength="140">${esc(animal.personality)}</textarea></label>
     <label class="field"><span>喜好</span><textarea name="likes" maxlength="140">${esc(animal.likes)}</textarea></label>
@@ -1527,6 +1540,7 @@ function showRecord(preselected, mode = 'observation') {
   const newAnimalProfile = `<div class="field-pair" id="new-animal-profile" hidden>
     <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
     <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育"></label>
+    ${meowDateField()}
     <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
     <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
     <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
@@ -1597,6 +1611,7 @@ function showRecord(preselected, mode = 'observation') {
       <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
       <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育，暂无疾病"></label>
     </div>
+    ${meowDateField()}
     <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
     <div class="field-pair">
       <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
@@ -1684,7 +1699,7 @@ function renderTagChips(form) {
   const known = locked ? source
     : (category && category !== '待确认' && category !== '__custom' ? tagPoolFor(category, source) : []);
   container.innerHTML = known.length
-    ? known.map(tag => `<button type="button" class="tag-chip" data-action="tag-toggle" data-value="${esc(tag)}" aria-pressed="${selected.has(tag)}"${locked ? ' disabled' : ''}>${esc(tag)}</button>`).join('')
+    ? known.map(tag => `<button type="button" class="tag-chip${tag === MEOW_STAR ? ' meow-star' : ''}" data-action="tag-toggle" data-value="${esc(tag)}" aria-pressed="${selected.has(tag)}"${locked ? ' disabled' : ''}>${esc(tag)}</button>`).join('')
     : `<span class="hint">${locked ? '该档案暂无标签。' : '暂无预设标签，可在下方添加自定义标签。'}</span>`;
   const addRow = form.querySelector('.tag-add-row');
   const hint = form.querySelector('#tag-hint');
@@ -1697,12 +1712,23 @@ function renderTagChips(form) {
   }
   const label = form.querySelector('#tag-label');
   if (label) label.textContent = locked ? '标签（来自动物档案，不可修改）' : '标签（选填，可多选）';
+  syncMeowField(form);
 }
 
 // 每个表单独立保存标签选择（记录表单、修改表单、档案编辑表单各不干扰）。
 function tagsOf(form) {
   if (!form._tags) form._tags = { selected: [], category: '' };
   return form._tags;
+}
+
+// 选中「喵星」标签时显示入住日期输入；档案标签被锁定（记录表单关联已有档案）时不显示。
+function syncMeowField(form) {
+  const field = form.querySelector('.meow-date-field');
+  if (!field) return;
+  const tags = tagsOf(form);
+  const locked = Array.isArray(tags.locked);
+  const source = locked ? tags.locked : tags.selected;
+  field.hidden = locked || !source.includes(MEOW_STAR);
 }
 
 function toggleTag(form, tag) {
@@ -1779,6 +1805,7 @@ function showEditVisit(visit) {
       <div class="field-pair" id="new-animal-profile" hidden>
         <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
         <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育"></label>
+        ${meowDateField()}
         <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
         <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
         <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
@@ -2123,6 +2150,18 @@ async function saveObservation(form) {
   try {
     const incident = form.dataset.mode === 'incident';
     const create = form.dataset.mode === 'animal';
+    // 喵星校验：观察时间不得晚于前往喵星的日期。
+    if (!incident) {
+      const observedDay = fields.observedAt ? fields.observedAt.slice(0, 10) : '';
+      if (match === 'existing') {
+        const target = findAnimal(fields.animalId);
+        if (target?.meow_star_date && observedDay > target.meow_star_date) {
+          return formError(form, `这只猫${meowText(target.meow_star_date)}，观察时间不能晚于该日期。`);
+        }
+      } else if (match === 'new' && fields.meowStarDate && observedDay > fields.meowStarDate) {
+        return formError(form, `这只猫${meowText(fields.meowStarDate)}，观察时间不能晚于该日期。`);
+      }
+    }
     if (form.dataset.mode === 'edit') {
       const matchMode = fields.matchMode === 'existing' ? 'existing' : fields.matchMode;
       if (matchMode === 'existing' && !fields.animalId) return formError(form, '请选择关联的动物档案。');
@@ -2136,6 +2175,7 @@ async function saveObservation(form) {
         animalId: matchMode === 'existing' ? fields.animalId : '',
         name: fields.name, gender: fields.gender, health: fields.health,
         features: fields.features, personality: fields.personality, likes: fields.likes,
+        meowStarDate: fields.meowStarDate || '',
       });
       if (modal.open && formState === session) modal.close();
       await refresh();
@@ -2149,7 +2189,7 @@ async function saveObservation(form) {
       eventConsent:!!fields.eventConsent, personality:fields.personality, likes:fields.likes,
       mediaConsent:!!fields.mediaConsent, format:fields.format,
       gender:fields.gender, health:fields.health, tags: Array.isArray(tagsOf(form).locked) ? tagsOf(form).locked : tagsOf(form).selected,
-      thumb: session.thumb || '', contact: fields.contact,
+      thumb: session.thumb || '', contact: fields.contact, meowStarDate: fields.meowStarDate || '',
     };
     let body = record;
     if (session.file) {

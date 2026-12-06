@@ -339,6 +339,13 @@ audio.av-preview,.observation-audio{display:block;width:100%;max-width:400px;mar
 .tag-chip[aria-pressed=true]{color:#fff;background:var(--forest);border-color:var(--forest)}
 .tag-chip:disabled{cursor:default;opacity:.9}
 .tag-chip:disabled:hover{background:var(--forest)}
+/* 喵星（已去世）标签与提示：灰色显示；档案照片转灰 */
+.meow-tag{color:#8a9199}
+.meow-line{color:#8a9199}
+.tag-chip.meow-star{color:#8a9199}
+.tag-chip.meow-star[aria-pressed=true]{background:#eef1f3;border-color:#c7cdd4;color:#8a9199}
+.chip.meow-chip{color:#8a9199}
+img.grayscale{filter:grayscale(1)}
 .tag-add-row{display:flex;gap:6px;margin-top:8px}
 .tag-add-row input{flex:1;min-width:0;border:1px solid #cddbcf;border-radius:8px;background:#fff;color:inherit;padding:9px 10px;min-height:41px}
 .tag-add-row .button{min-height:41px}
