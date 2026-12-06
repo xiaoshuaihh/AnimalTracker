@@ -124,6 +124,8 @@ const meowText = date => {
 };
 const tagText = tag => tag === MEOW_STAR ? `<span class="meow-tag">${esc(tag)}</span>` : esc(tag);
 const tagList = tags => (tags || []).map(tagText).join('、');
+// 喵星标签固定在标签选择列表末尾（首页筛选的「无标签」之前）。
+const meowStarLast = tags => tags.includes(MEOW_STAR) ? [...tags.filter(tag => tag !== MEOW_STAR), MEOW_STAR] : tags;
 // 喵星入住日期（选填）：仅选中「喵星」标签时显示。
 const meowDateField = (value = '') => `<label class="field meow-date-field" hidden><span>喵星入住日期（选填）</span><input type="date" name="meowStarDate" value="${esc(value)}"></label>`;
 const isEvent = visit => visit.kind !== kinds[0];
@@ -319,7 +321,7 @@ function homeTags() {
     if (state.filter && animal.category !== state.filter) continue;
     for (const tag of animal.tags || []) set.add(tag);
   }
-  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  return meowStarLast([...set].sort((a, b) => a.localeCompare(b, 'zh-CN')));
 }
 
 function tagFilterHTML() {
@@ -1696,8 +1698,8 @@ function renderTagChips(form) {
   const category = tags.category || '';
   const source = locked ? tags.locked : tags.selected;
   const selected = new Set(source);
-  const known = locked ? source
-    : (category && category !== '待确认' && category !== '__custom' ? tagPoolFor(category, source) : []);
+  const known = meowStarLast(locked ? source
+    : (category && category !== '待确认' && category !== '__custom' ? tagPoolFor(category, source) : []));
   container.innerHTML = known.length
     ? known.map(tag => `<button type="button" class="tag-chip${tag === MEOW_STAR ? ' meow-star' : ''}" data-action="tag-toggle" data-value="${esc(tag)}" aria-pressed="${selected.has(tag)}"${locked ? ' disabled' : ''}>${esc(tag)}</button>`).join('')
     : `<span class="hint">${locked ? '该档案暂无标签。' : '暂无预设标签，可在下方添加自定义标签。'}</span>`;
