@@ -1,4 +1,4 @@
-import { regions, areas, legacyAreaIds, categories, kinds, samples, sampleVisits, eventRoles, achievementsFor } from './data.js';
+import { regions, areas, legacyAreaIds, categories, kinds, samples, sampleVisits, eventRoles, achievementsFor, tagPresets } from './data.js';
 import { createMap, renderSightings, destroyMap } from './map.js';
 
 const paths = {
@@ -28,6 +28,10 @@ const paths = {
   camera: '<path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="3"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
   star: '<path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'chevron-up': '<path d="m6 15 6-6 6 6"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   home: '<path d="m3 10.5 9-7.5 9 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20Z"/>',
   discover: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8z"/>',
@@ -44,11 +48,13 @@ const plusMenu = document.querySelector('#plus-menu');
 const plusButton = document.querySelector('[data-action=plus-menu]');
 const animalIcons = { 猫: 'cat', 狗: 'dog', 鸟类: 'bird', 蛇: 'snake' };
 const state = {
-  animals: [...samples], visits: [...sampleVisits], bookmarks: [], signedIn: false, username: '', nickname: '', avatar: '', admin: false, reviewer: false,
-  area: '', filter: '', species: '', mapFloating: false, mapPos: null, allVisits: false, loadError: '',
+  animals: [...samples], visits: [...sampleVisits], bookmarks: [], signedIn: false, username: '', nickname: '', avatar: '', admin: false, coreAdmin: false,
+  area: '', filter: '', tagFilter: '', tagsExpanded: false, mapFloating: false, mapPos: null, allVisits: false, loadError: '',
   events: null, eventError: '', eventLoading: false,
-  me: undefined, meError: '', person: null, personError: '', fundraisers: [],
+  me: undefined, meError: '', person: null, personError: '', fundraisers: [], edits: [],
   permissions: {}, onboarding: false, collectionExpanded: false, achievementsExpanded: false,
+  searchQuery: '', searchCategory: '', searchHistory: [], searchMatches: null, searchPage: 1, searchLoading: false,
+  discoverPage: 1, discoverLoading: false,
 };
 let exploreMap = null;
 let profileMap = null;
@@ -61,6 +67,13 @@ const randomId = () => crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-
   return (char === 'x' ? r : (r & 3 | 8)).toString(16);
 });
 const options = values => values.map(([value, name]) => `<option value="${esc(value)}">${esc(name)}</option>`).join('');
+const genderOptions = [['未知', '未知'], ['公', '公'], ['母', '母']];
+// 可选标签 = 该类别预设 + 历史记录中出现过的标签 + 本次会话已选的标签。
+const tagPoolFor = (category, selected = []) => [...new Set([
+  ...(tagPresets[category] || []),
+  ...state.visits.filter(visit => visit.category === category).flatMap(visit => visit.tags || []),
+  ...selected,
+])];
 const findAnimal = id => state.animals.find(animal => animal.id === id);
 // 解析任意地点记录：预置小类、自定义地点（custom: 前缀）或旧版 id。
 const areaInfo = id => {
@@ -100,13 +113,15 @@ const placementLabel = id => {
   return findArea(id).name;
 };
 const sightingSpecies = visit => findAnimal(visit.animal_id)?.species || visit.species;
+// 展示用：优先显示档案的第一个标签，其次历史物种快照。
+const sightingTag = visit => (findAnimal(visit.animal_id)?.tags || [])[0] || sightingSpecies(visit);
 const isEvent = visit => visit.kind !== kinds[0];
 const categoryIcon = name => Object.hasOwn(animalIcons, name) ? animalIcons[name] : 'paw';
 const categoryNames = () => [...new Set([...categories, ...state.animals.map(animal => animal.category), ...state.visits.map(visit => visit.category)])];
 const formatDate = date => new Intl.DateTimeFormat('zh-CN', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Shanghai' }).format(new Date(date));
 const personHandle = () => /^#person\/([a-z0-9_-]{3,24})$/.exec(location.hash)?.[1];
 const selectedTab = () => personHandle() ? 'person' :
-  ['home','animals','discover','mine','events'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+  ['home','animals','discover','mine','events','search'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
 
 async function api(path, body) {
   const multipart = body instanceof FormData;
@@ -128,11 +143,14 @@ async function api(path, body) {
 async function refresh() {
   try {
     const data = await api('bootstrap');
+    const demo = data.demo !== false;
     Object.assign(state, data, {
-      animals: [...data.animals, ...samples],
-      visits: [...data.visits, ...sampleVisits].sort((a, b) => b.observed_at.localeCompare(a.observed_at)),
+      animals: demo ? [...data.animals, ...samples] : [...data.animals],
+      visits: demo ? [...data.visits, ...sampleVisits].sort((a, b) => b.observed_at.localeCompare(a.observed_at)) : [...data.visits],
+      edits: data.edits || [],
       loadError: '',
     });
+    if (state.searchQuery.trim()) state.searchMatches = searchMatches(state.searchQuery, state.searchCategory);
   } catch {
     state.loadError = '暂时无法同步校园观察，页面仍可浏览示例记录。';
   }
@@ -181,7 +199,7 @@ function formatMark(format, compact = false) {
 function visitAttachment(visit, title) {
   const format = visitFormat(visit);
   if (format === 'photo') return picture(visit.photo, title, 'profile-photo');
-  if (format === 'video') return `<video class="observation-video" controls playsinline preload="metadata" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
+  if (format === 'video') return `<video class="observation-video" controls playsinline preload="auto" poster="${esc(visit.thumb)}" src="${esc(visit.media)}" aria-label="观察视频"></video>`;
   if (format === 'audio') return `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}" aria-label="观察录音"></audio>`;
   return '';
 }
@@ -190,13 +208,13 @@ function mapView(visits, { profile = false } = {}) {
   const floating = !profile && state.mapFloating;
   const position = floating && state.mapPos ? `left:${state.mapPos.x}px;top:${state.mapPos.y}px` : '';
   const handle = floating ? `<div class="float-handle" data-action="map-drag"><span class="grip" aria-hidden="true">⠿</span>
-    <strong>校园足迹地图</strong><span class="float-hint">拖动移动</span>
+    <strong>校园动物行动轨迹</strong><span class="float-hint">拖动移动</span>
     <button type="button" class="text-button float-restore" data-action="map-toggle" aria-label="还原完整地图">${icon('expand')}还原</button></div>` : '';
   const zoomButtons = `<div class="zoom"><button data-action="zoom-in" aria-label="放大地图">+</button><button data-action="zoom-out" aria-label="缩小地图">−</button></div>`;
   const tools = profile ? '' : `<div class="map-tools">${floating ? '' : zoomButtons}
     ${floating ? '' : `<button type="button" class="map-tool-button" data-action="map-toggle" aria-label="缩成小窗" title="缩成小窗">${icon('window')}</button>`}
   </div>`;
-  return `<div class="map-frame${floating ? ' floating' : ''}" style="${position}" aria-label="校园足迹地图">
+  return `<div class="map-frame${floating ? ' floating' : ''}" style="${position}" aria-label="校园动物行动轨迹">
     ${handle}
     <div class="map-slot"><div class="map-host" data-map="${profile ? 'profile' : 'explore'}"></div></div>
     ${tools}
@@ -240,8 +258,19 @@ function speciesFor(category) {
 }
 
 function filteredVisits() {
-  return state.visits.filter(visit => (!state.filter || visit.category === state.filter)
-    && (!state.species || sightingSpecies(visit) === state.species));
+  return state.visits.filter(visit => {
+    if (state.filter && visit.category !== state.filter) return false;
+    if (state.tagFilter) {
+      const animal = findAnimal(visit.animal_id);
+      const tags = [...(visit.tags || []), ...(animal?.tags || [])];
+      if (state.tagFilter === '__none__') {
+        if (tags.length) return false;
+      } else if (!tags.includes(state.tagFilter)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 function animalCard(animal) {
@@ -251,7 +280,7 @@ function animalCard(animal) {
     <button type="button" class="card-open" data-action="animal" data-value="${esc(animal.id)}">
       ${picture(animal.photo, animal.name, 'cover')}
       <span class="pill card-tag">${esc(animal.category)}${animal.demo ? ' · 示例' : ''}</span>
-      <span class="card-body" style="display:block"><strong>${esc(animal.name)}</strong><small>${esc(animal.species || '物种待确认')} · ${count} 次观察</small></span>
+      <span class="card-body" style="display:block"><strong>${esc(animal.name)}</strong><small>${esc((animal.tags || [])[0] || '暂无标签')} · ${count} 次观察</small></span>
     </button>
     <button type="button" class="save-button" aria-label="${saved ? '取消收藏' : '收藏'}${esc(animal.name)}" aria-pressed="${saved}" data-action="bookmark" data-value="${esc(animal.id)}">${icon('bookmark')}</button>
   </article>`;
@@ -267,21 +296,58 @@ function feedRow(visit) {
   </button>`;
 }
 
+// 首页标签筛选：全部 + 观察记录出现过的标签（含档案标签） + 无标签。
+// 选中动物类别时，只显示该类别下的标签。
+function homeTags() {
+  const set = new Set();
+  for (const visit of state.visits) {
+    if (state.filter && visit.category !== state.filter) continue;
+    for (const tag of visit.tags || []) set.add(tag);
+  }
+  for (const animal of state.animals) {
+    if (state.filter && animal.category !== state.filter) continue;
+    for (const tag of animal.tags || []) set.add(tag);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+function tagFilterHTML() {
+  const tags = homeTags();
+  if (state.tagFilter && !['', '__none__'].includes(state.tagFilter) && !tags.includes(state.tagFilter)) state.tagFilter = '';
+  if (!tags.length) return '';
+  const options = [['', '全部'], ...tags.map(tag => [tag, tag]), ['__none__', '无标签']];
+  return `<div class="tag-filter">
+    <div class="tag-filter-chips" id="tag-filter-chips" aria-label="按标签筛选">
+      ${options.map(([key, name]) => `<button class="chip" data-action="tag-filter" data-value="${esc(key)}" aria-pressed="${state.tagFilter === key}">${esc(name)}</button>`).join('')}
+    </div>
+    <button type="button" class="tag-filter-toggle" id="tag-filter-toggle" data-action="tag-filter-toggle" aria-label="展开标签" hidden></button>
+  </div>`;
+}
+
+// 测量标签行数：超过两行时显示展开/收起按钮。
+function measureTagFilter() {
+  const box = document.querySelector('#tag-filter-chips');
+  const toggle = document.querySelector('#tag-filter-toggle');
+  if (!box || !toggle) return;
+  const overflow = box.scrollHeight > box.clientHeight + 2;
+  toggle.hidden = !overflow;
+  box.classList.toggle('collapsed', overflow && !state.tagsExpanded);
+  toggle.innerHTML = state.tagsExpanded ? icon('chevron-up') : icon('chevron-down');
+  toggle.setAttribute('aria-label', state.tagsExpanded ? '收起标签' : '展开标签');
+}
+
 function home() {
   const filtered = filteredVisits();
   const visible = filtered.filter(visit => !state.area || placementOf(visit) === state.area);
   const displayed = state.allVisits ? visible : visible.slice(0, 3);
-  const species = speciesFor(state.filter);
   const chips = [['','全部','filter'], ...categoryNames().map(name => [name,name,categoryIcon(name)])];
-  const mapHint = state.species ? '虚线连接同一个体按时间排列的目击点。' : '点击标记查看地点和记录，地图可缩放、拖动。';
+  const mapHint = '点击标记查看地点和记录，地图可缩放、拖动。';
   return `${state.loadError ? `<p class="empty" role="status">${esc(state.loadError)} <button class="text-button" data-action="refresh">重试</button></p>` : ''}
   <div class="explore-grid">
     <section class="panel">
-      <div class="panel-header"><div><h2>校园足迹地图</h2><p>${mapHint}</p></div></div>
+      <div class="panel-header"><div><h2>校园动物行动轨迹</h2><p>${mapHint}</p></div></div>
       <div class="chips" aria-label="筛选动物类别">${chips.map(([key,name,symbol]) => `<button class="chip" data-action="filter" data-value="${esc(key)}" aria-pressed="${state.filter === key}">${icon(symbol)}${esc(name)}</button>`).join('')}</div>
-      <div class="species-filter"><label for="map-species">物种</label><select id="map-species">
-        <option value="">全部物种</option>${species.map(name => `<option value="${esc(name)}"${state.species === name ? ' selected' : ''}>${esc(name)}</option>`).join('')}
-      </select></div>
+      ${tagFilterHTML()}
       ${state.mapFloating ? `<div class="map-placeholder"><span class="placeholder-icon">${icon('map')}</span><span>地图已缩为小窗，拖动小窗标题栏可以移动位置。</span><button class="text-button" data-action="map-toggle">${icon('expand')}还原完整地图</button></div>` : mapView(filtered)}
       ${button('我要记录神奇动物','camera','record','primary home-record')}
       ${filtered.length ? '' : '<p class="empty map-empty">当前筛选暂无目击点。</p>'}
@@ -307,27 +373,86 @@ function discoverRow(visit) {
   const author = visit.demo ? `<span class="author"><span class="author-avatar">${icon('paw')}</span><span class="author-name">示例记录</span></span>`
     : `<span class="author"><span class="author-avatar">${visit.author_avatar ? `<img src="${esc(visit.author_avatar)}" alt="作者头像">` : icon('person')}</span><span class="author-name">${esc(visit.author || '观察者')}</span></span>`;
   const attachment = visit.photo ? `<img class="discover-photo" src="${esc(visit.photo)}" alt="${esc(title)}" loading="lazy">`
-    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls preload="metadata" src="${esc(visit.media)}"></video>`
+    : visit.media_type?.startsWith('video/') ? `<video class="observation-video" controls playsinline preload="metadata" poster="${esc(visit.thumb)}" src="${esc(visit.media)}"></video>`
     : visit.media_type?.startsWith('audio/') ? `<audio class="observation-audio" controls preload="metadata" src="${esc(visit.media)}"></audio>` : '';
   return `<article class="discover-card">
-    <header class="discover-head">${author}<time>${formatDate(visit.observed_at)}</time></header>
+    <header class="discover-head">${author}
+      <div class="discover-head-meta">
+        <time>${formatDate(visit.observed_at)}</time>
+        <span class="discover-area">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')}</span>
+      </div>
+    </header>
     ${visit.note ? `<p class="discover-note">${esc(visit.note)}</p>` : ''}
     ${attachment}
     <footer class="discover-foot">
-      <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingSpecies(visit) ? ' · ' + esc(sightingSpecies(visit)) : ''}</span>
-      <span class="discover-area">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')}</span>
-      ${formatMark(visitFormat(visit), true)}
+      <div class="discover-foot-left">
+        <span class="pill">${icon(categoryIcon(visit.category))}${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</span>
+        ${animal ? `<span class="pill tag-pill discover-animal-name" title="${esc(animal.name)}">${esc(animal.name)}</span>` : ''}
+        ${formatMark(visitFormat(visit), true)}
+      </div>
       ${animal ? `<button class="text-button" data-action="animal" data-value="${esc(animal.id)}">${icon('book')}查看档案</button>` : ''}
     </footer>
   </article>`;
 }
 
+const DISCOVER_PAGE_SIZE = 10;
+
+const discoverVisits = () => [...state.visits].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
+
 function discoverPage() {
-  const visits = [...state.visits].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
+  const all = discoverVisits();
+  const visible = all.slice(0, state.discoverPage * DISCOVER_PAGE_SIZE);
+  const done = all.length > 0 && visible.length >= all.length;
+  const footer = all.length === 0 ? ''
+    : done ? '<p class="search-end">已经到底啦~</p>'
+    : `<div class="search-more" id="discover-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.discoverLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`;
   return `<section class="page-title discover-title"><div><h1>发现</h1><p>校园动物观察动态，按时间顺序展示。</p></div>
     <a class="button outline" href="#events">${icon('event')}特殊事件</a></section>
     ${state.loadError ? `<p class="empty" role="status">${esc(state.loadError)} <button class="text-button" data-action="refresh">重试</button></p>` : ''}
-    <div class="discover-feed">${visits.length ? visits.map(discoverRow).join('') : '<p class="empty">暂无观察记录。</p>'}</div>`;
+    <div class="discover-feed">${visible.length ? visible.map(discoverRow).join('') : '<p class="empty">暂无观察记录。</p>'}</div>
+    ${footer}`;
+}
+
+const discoverObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) loadMoreDiscover();
+}, { rootMargin: '140px' }) : null;
+
+function setupDiscoverObserver() {
+  if (!discoverObserver) return;
+  discoverObserver.disconnect();
+  const sentinel = document.querySelector('#discover-more');
+  if (sentinel) discoverObserver.observe(sentinel);
+}
+
+function loadMoreDiscover() {
+  if (state.discoverLoading) return;
+  const all = discoverVisits();
+  const total = all.length;
+  if (state.discoverPage * DISCOVER_PAGE_SIZE >= total) return;
+  state.discoverLoading = true;
+  const more = document.querySelector('#discover-more');
+  if (more) more.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>加载中…</span>';
+  setTimeout(() => {
+    state.discoverPage += 1;
+    state.discoverLoading = false;
+    // 增量追加，避免整页重建导致页面跳动。
+    const feed = document.querySelector('.discover-feed');
+    if (feed) {
+      const start = (state.discoverPage - 1) * DISCOVER_PAGE_SIZE;
+      const batch = all.slice(start, state.discoverPage * DISCOVER_PAGE_SIZE);
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = batch.map(discoverRow).join('');
+      feed.append(...wrapper.children);
+      warmRenderedMedia(wrapper);
+    }
+    const end = state.discoverPage * DISCOVER_PAGE_SIZE >= total;
+    const slot = document.querySelector('#discover-more');
+    if (slot) {
+      if (end) slot.outerHTML = '<p class="search-end">已经到底啦~</p>';
+      else slot.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>继续下滑加载更多</span>';
+    }
+    setupDiscoverObserver();
+  }, 450);
 }
 
 const COLLECTION_PAGE = 6;
@@ -341,8 +466,9 @@ function minePage() {
   const unlockedCount = achievements.filter(([, , , unlocked]) => unlocked).length;
   const personalVisible = state.collectionExpanded ? personal : personal.slice(0, COLLECTION_PAGE);
   const badgesVisible = state.achievementsExpanded ? achievements : achievements.slice(0, COLLECTION_PAGE);
+  const roleLabel = state.coreAdmin ? '核心管理员' : state.admin ? '管理员' : '普通用户';
   const account = state.signedIn ? `<section class="panel mine-panel">
-    <div class="panel-header"><div><h2>账号</h2><p>当前登录：<strong>${esc(state.username)}</strong></p></div>
+    <div class="panel-header"><div><h2>账号</h2><p>当前登录：<strong>${esc(state.username)}</strong> · ${roleLabel}</p></div>
       <button type="button" class="text-button" data-action="logout">退出登录</button></div>
     <div class="account-body">
       <span class="account-avatar">${state.avatar ? `<img src="${esc(state.avatar)}" alt="我的头像">` : icon('person')}</span>
@@ -367,13 +493,14 @@ function minePage() {
   const permissions = `<section class="panel mine-panel">
     <div class="panel-header"><div><h2>设备权限</h2><p>可以按需授权，浏览器会显示相应的权限请求。</p></div></div>
     ${permissionCards()}</section>`;
-  const admin = state.admin ? `<h2 class="mine-group-title">管理员模式</h2>
+  const admin = state.admin ? `<h2 class="mine-group-title">${state.coreAdmin ? '核心管理员' : '管理员'}模式</h2>
   <section class="panel mine-panel">
-    <div class="panel-header"><div><h2>管理员模式</h2><p>内容管理与审核员管理。</p></div></div>
+    <div class="panel-header"><div><h2>${state.coreAdmin ? '核心管理员' : '管理员'}模式</h2><p>内容管理、修改申请审核与权限管理。</p></div></div>
     <div class="admin-actions">
-      ${button('审核权限申请','book','admin-review')}
+      ${button('修改申请审核','book','admin-edit-review')}
       ${button('事件管理','event','admin-events')}
-      ${button('审核员管理','person','admin-reviewers')}
+      ${button('审核权限申请','book','admin-review')}
+      ${state.coreAdmin ? button('用户角色管理','person','admin-users') : ''}
     </div>
   </section>` : '';
   return `<section class="page-title"><h1>我的</h1></section>
@@ -499,22 +626,22 @@ async function decideApplication(decision, id, trigger) {
   }
 }
 
-async function showAdminReviewers() {
-  showDialog('审核员管理', '<p class="empty" role="status">正在加载用户…</p>');
+async function showAdminUsers() {
+  showDialog('用户角色管理', '<p class="empty" role="status">正在加载用户…</p>');
   const opening = modal.querySelector('.empty');
   try {
-    const { users } = await api('admin/reviewers');
+    const { users } = await api('admin/users');
     if (!modal.open || !opening.isConnected) return;
-    showDialog('审核员管理', users.length ? `<div class="review-list">${users.map(user => {
-      const label = user.role === 'admin' ? '管理员' : user.role === 'reviewer' ? '审核员' : '普通用户';
+    showDialog('用户角色管理', users.length ? `<div class="review-list">${users.map(user => {
+      const label = user.role === 'core_admin' ? '核心管理员' : user.role === 'admin' ? '管理员' : '普通用户';
       return `<article>
         <strong>${esc(user.nickname || user.username)}</strong>
         <p>${esc(user.username)} · ${label} · ${formatDate(user.created_at)} 注册</p>
-        ${user.role === 'admin' ? '<p class="hint">管理员由服务器配置指定，不可在此修改。</p>' : user.role === 'reviewer' ?
-          button('取消审核员','close','admin-role','outline',user.username + '|user') :
-          button('设为审核员','star','admin-role','primary',user.username + '|reviewer')}
+        ${user.role === 'core_admin' ? '<p class="hint">核心管理员由服务器配置指定，不可在此修改。</p>' : user.role === 'admin' ?
+          button('取消管理员','close','admin-role','outline',user.username + '|user') :
+          button('设为管理员','star','admin-role','primary',user.username + '|admin')}
       </article>`;
-    }).join('')}</div>` : '<p class="empty">暂无用户。</p>');
+    }).join('')}</div>` : '<p class="empty">暂无用户。</p>', '可将普通用户设为管理员，或将管理员设为普通用户。');
   } catch (error) {
     if (modal.open && opening.isConnected) opening.textContent = error.message;
   }
@@ -524,9 +651,50 @@ async function setUserRole(value, trigger) {
   const [username, role] = value.split('|');
   trigger.disabled = true;
   try {
-    await api('admin/reviewers', { username, role });
-    if (trigger.isConnected) await showAdminReviewers();
-    notify(role === 'reviewer' ? '已设为审核员。' : '已取消审核员。');
+    await api('admin/users', { username, role });
+    if (trigger.isConnected) await showAdminUsers();
+    notify(role === 'admin' ? '已设为管理员。' : '已取消管理员。');
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+async function showAdminEditReview() {
+  showDialog('观察记录修改申请', '<p class="empty" role="status">正在加载申请…</p>');
+  const opening = modal.querySelector('.empty');
+  try {
+    const { edits } = await api('admin/edits');
+    if (!modal.open || !opening.isConnected) return;
+    showDialog('观察记录修改申请', edits.length ? `<div class="review-list">${edits.map(edit => {
+      const payload = edit.payload || {};
+      const areaName = payload.area ? (findArea(payload.area)?.name || payload.area) : '';
+      return `<article>
+        <strong>${esc(areaName)} · ${payload.observedAt ? formatDate(payload.observedAt) : ''}</strong>
+        <p class="hint">申请时间 ${formatDate(edit.created_at)} · 申请人 ${esc(edit.requester || '未知')}</p>
+        <p>标签：${esc((payload.tags || []).join('、') || '无')}</p>
+        <p>关联档案：${esc(payload.match === 'existing' ? '选择已有档案' : payload.match === 'new' ? '建立新档案' : '暂不确定')}</p>
+        <p>观察文字：${esc(payload.note || '无')}</p>
+        <div class="event-actions">
+          ${button('通过','star','admin-edit-approve','primary',edit.id)}
+          ${button('驳回','close','admin-edit-reject','outline',edit.id)}
+        </div>
+      </article>`;
+    }).join('')}</div>` : '<p class="empty">暂无待审核的修改申请。</p>', '通过后修改将应用到观察记录。');
+  } catch (error) {
+    if (modal.open && opening.isConnected) opening.textContent = error.message;
+  }
+}
+
+async function decideEdit(decision, id, trigger) {
+  const wording = { approve: '通过此修改申请', reject: '驳回此修改申请' };
+  if (!window.confirm('确定' + wording[decision] + '？')) return;
+  trigger.disabled = true;
+  try {
+    await api('admin/edits', { decision, id });
+    if (trigger.isConnected) await showAdminEditReview();
+    notify(decision === 'approve' ? '修改已应用到观察记录。' : '修改申请已驳回。');
   } catch (error) {
     notify(error.message);
   } finally {
@@ -543,7 +711,7 @@ async function showAdminEvents() {
     showDialog('事件管理', events.length ? `<div class="review-list">${events.map(event => `<article>
       <strong>${esc(event.kind)}</strong>
       <p>${esc(event.category)} · ${esc(findArea(event.area)?.name)} · ${formatDate(event.observed_at)}</p>
-      <p class="hint">${esc(event.author || '未知提交者')}</p>
+      <p class="hint">${esc(event.author || '未知提交者')}${event.contact ? ' · 联系方式：' + esc(event.contact) : ''}</p>
       <div class="event-actions">
         ${button('查看','book','event-visit','outline',event.id)}
         ${button('删除记录','close','admin-remove-event','outline',event.id)}
@@ -568,6 +736,21 @@ async function removeAdminEvent(id, trigger) {
   }
 }
 
+async function removeObservation(id, trigger) {
+  if (!window.confirm('确定删除这条观察记录？该操作不可恢复。')) return;
+  trigger.disabled = true;
+  try {
+    await api('admin/observations', { id });
+    if (modal.open) modal.close();
+    await refresh();
+    notify('观察记录已删除。');
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
 async function showEvent(id) {
   showDialog('特殊事件详情', '<p class="empty" role="status">正在核验查看权限…</p>');
   const loading = modal.querySelector('.empty');
@@ -585,6 +768,7 @@ function showEventDetail(visit) {
     <p><strong>时间</strong>　${formatDate(visit.observed_at)}</p>
     <p><strong>动物</strong>　${esc(visit.category)}${visit.species ? ' · ' + esc(visit.species) : ''}</p>
     <p><strong>目击情况</strong>　${esc(visit.note || '暂无备注')}</p>
+    <p><strong>联系方式</strong>　${esc(visit.contact || '未提供')}</p>
     </div>${visit.photo ? `<details class="event-photo"><summary>查看照片（可能含受伤画面）</summary>${picture(visit.photo,'事件记录照片','profile-photo')}</details>` : ''}
     <p class="hint">个人提交，情况待核实。请勿截屏或转发。</p>`, '受限事件记录');
 }
@@ -684,7 +868,7 @@ async function loadAccount() {
     state.nickname = data.nickname || '';
     state.avatar = data.avatar || '';
     state.admin = data.admin === true;
-    state.reviewer = data.reviewer === true;
+    state.coreAdmin = data.coreAdmin === true;
   } catch {
     state.username = '';
   }
@@ -770,7 +954,8 @@ function personPage() {
 }
 
 function catFundraiser(animal) {
-  if (animal.category !== '猫') return '';
+  // 义卖由服务端 WILDLIFE_FUNDRAISERS=1 开启；未开启（null）时整栏不显示。
+  if (animal.category !== '猫' || !state.fundraisers) return '';
   const products = state.fundraisers.filter(item => item.animalId === animal.id);
   const money = new Intl.NumberFormat('zh-CN', {style:'currency',currency:'CNY'});
   return `<section class="fundraiser"><h3>校园动物义卖</h3>${products.length ?
@@ -780,8 +965,254 @@ function catFundraiser(animal) {
     '<p class="hint">暂无已核实的义卖商品。义卖开放后，所得将全部用于改善校园动物生活。</p>'}</section>`;
 }
 
+// ===== 搜索页 =====
+const SEARCH_PAGE_SIZE = 10;
+
+function loadSearchHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('wildlife-search-history') || '[]');
+    state.searchHistory = Array.isArray(saved) ? saved.filter(item => typeof item === 'string').slice(0, 10) : [];
+  } catch {
+    state.searchHistory = [];
+  }
+}
+
+function saveSearchHistory() {
+  try { localStorage.setItem('wildlife-search-history', JSON.stringify(state.searchHistory)); } catch {}
+}
+
+function rememberSearch(query) {
+  state.searchHistory = [query, ...state.searchHistory.filter(item => item !== query)].slice(0, 10);
+  saveSearchHistory();
+}
+
+function removeSearchHistory(query) {
+  state.searchHistory = state.searchHistory.filter(item => item !== query);
+  saveSearchHistory();
+}
+
+// 相关性评分：整段包含得分最高，否则按字符覆盖率（0~1）评分；覆盖率 >= 0.5 才展示。
+function searchScore(query, text) {
+  if (!query || !text) return 0;
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  if (t.includes(q)) return 1.25;
+  const chars = [...new Set(q)];
+  const matched = chars.filter(char => t.includes(char)).length;
+  return matched / chars.length;
+}
+
+const searchableFields = visit => {
+  const animal = findAnimal(visit.animal_id);
+  return [
+    animal?.name || '',
+    visit.category || '',
+    sightingTag(visit) || '',
+    [...(visit.tags || []), ...(animal?.tags || [])].join(' '),
+    findArea(visit.area)?.name || '',
+    visit.note || '',
+  ];
+};
+
+function searchMatches(query, category) {
+  return state.visits
+    .filter(visit => !category || visit.category === category)
+    .map(visit => ({ visit, score: Math.max(...searchableFields(visit).map(text => searchScore(query, text))) }))
+    .filter(item => item.score >= 0.5)
+    .sort((a, b) => b.score - a.score || b.visit.observed_at.localeCompare(a.visit.observed_at));
+}
+
+function runSearch() {
+  const query = state.searchQuery.trim();
+  state.searchMatches = query ? searchMatches(query, state.searchCategory) : null;
+  state.searchPage = 1;
+  state.searchLoading = false;
+}
+
+function commitSearch() {
+  const input = document.querySelector('#search-input');
+  state.searchQuery = input?.value ?? state.searchQuery;
+  const query = state.searchQuery.trim();
+  if (query) rememberSearch(query);
+  runSearch();
+  updateSearchDOM();
+}
+
+function searchResultRow(visit) {
+  const animal = findAnimal(visit.animal_id);
+  const title = animal?.name || sightingTag(visit) || visit.category;
+  const tags = [...new Set([...(visit.tags || []), ...(animal?.tags || [])])];
+  return `<button type="button" class="search-result" data-action="visit" data-value="${esc(visit.id)}">
+    ${visit.photo ? picture(visit.photo, title) : `<span class="no-photo">${icon(formatInfo[visitFormat(visit)][1])}</span>`}
+    <span class="search-result-body">
+      <strong>${esc(title)}${visit.demo ? ' <span class="pill">示例</span>' : ''}</strong>
+      <small>${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}${tags.length ? ' · 标签：' + esc(tags.join('、')) : ''}</small>
+      <small class="search-result-meta">${icon('pin')}${esc(findArea(visit.area)?.name || '未知地点')} · ${formatDate(visit.observed_at)}</small>
+      ${visit.note ? `<small class="search-result-note">${esc(visit.note)}</small>` : ''}
+    </span>
+  </button>`;
+}
+
+function searchHistoryHTML() {
+  const history = state.searchHistory;
+  return `<section class="search-history">
+    <div class="search-history-head"><strong>历史记录</strong>${history.length ? `<button type="button" class="text-button" data-action="search-history-clear">全部删除</button>` : ''}</div>
+    ${history.length ? `<ul>${history.map(item => `<li>
+      <button type="button" class="history-row" data-action="search-history" data-value="${esc(item)}">${icon('clock')}<span>${esc(item)}</span></button>
+      <button type="button" class="history-del" data-action="search-history-del" data-value="${esc(item)}" aria-label="删除历史记录：${esc(item)}">${icon('close')}</button>
+    </li>`).join('')}</ul>` : '<p class="hint">暂无历史记录</p>'}
+  </section>`;
+}
+
+function searchScrollHTML() {
+  const query = state.searchQuery.trim();
+  if (!query) return searchHistoryHTML();
+  const results = state.searchMatches || [];
+  const visible = results.slice(0, state.searchPage * SEARCH_PAGE_SIZE);
+  const done = results.length > 0 && visible.length >= results.length;
+  const footer = results.length === 0 ? ''
+    : done ? '<p class="search-end">已经到底啦~</p>'
+    : `<div class="search-more" id="search-more"><span class="search-spinner" aria-hidden="true"></span><span>${state.searchLoading ? '加载中…' : '继续下滑加载更多'}</span></div>`;
+  return `<section class="search-results">
+    ${visible.length ? `<div class="search-result-list">${visible.map(item => searchResultRow(item.visit)).join('')}</div>` : '<p class="empty">没有找到匹配的观察记录。</p>'}
+    ${footer}
+  </section>`;
+}
+
+function updateSearchDOM() {
+  const page = document.querySelector('.search-page');
+  if (!page) return;
+  const scroll = page.querySelector('.search-scroll');
+  if (scroll) scroll.innerHTML = searchScrollHTML();
+  setupSearchObserver();
+}
+
+const searchObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) loadMoreSearch();
+}, { rootMargin: '140px' }) : null;
+
+function setupSearchObserver() {
+  if (!searchObserver) return;
+  searchObserver.disconnect();
+  const sentinel = document.querySelector('#search-more');
+  if (sentinel) searchObserver.observe(sentinel);
+}
+
+function loadMoreSearch() {
+  if (!state.searchMatches || state.searchLoading) return;
+  const total = state.searchMatches.length;
+  if (state.searchPage * SEARCH_PAGE_SIZE >= total) return;
+  state.searchLoading = true;
+  const more = document.querySelector('#search-more');
+  if (more) more.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>加载中…</span>';
+  setTimeout(() => {
+    state.searchPage += 1;
+    state.searchLoading = false;
+    // 增量追加，避免整页重建导致页面跳动。
+    const list = document.querySelector('.search-result-list');
+    if (list) {
+      const start = (state.searchPage - 1) * SEARCH_PAGE_SIZE;
+      const batch = state.searchMatches.slice(start, state.searchPage * SEARCH_PAGE_SIZE);
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = batch.map(item => searchResultRow(item.visit)).join('');
+      list.append(...wrapper.children);
+      warmRenderedMedia(wrapper);
+    }
+    const end = state.searchPage * SEARCH_PAGE_SIZE >= total;
+    const slot = document.querySelector('#search-more');
+    if (slot) {
+      if (end) slot.outerHTML = '<p class="search-end">已经到底啦~</p>';
+      else slot.innerHTML = '<span class="search-spinner" aria-hidden="true"></span><span>继续下滑加载更多</span>';
+    }
+    setupSearchObserver();
+  }, 450);
+}
+
+function onSearchInput() {
+  const input = document.querySelector('#search-input');
+  if (!input) return;
+  state.searchQuery = input.value;
+  const clear = document.querySelector('#search-clear');
+  if (clear) clear.hidden = !input.value;
+  runSearch();
+  updateSearchDOM();
+}
+
+function searchPage() {
+  const categories = categoryNames().filter(name => name !== '待确认');
+  return `<section class="search-page">
+    <div class="search-top">
+      <button type="button" class="search-back" data-action="search-back" aria-label="返回">${icon('back')}</button>
+      <div class="search-input-wrap">
+        <input id="search-input" type="search" enterkeyhint="search" placeholder="搜索动物、标签、地点、备注" value="${esc(state.searchQuery)}" autocomplete="off">
+        <button type="button" class="search-clear" id="search-clear" data-action="search-clear" aria-label="清空搜索" ${state.searchQuery ? '' : 'hidden'}>${icon('close')}</button>
+      </div>
+      <button type="button" class="search-go" data-action="search-go">搜索</button>
+    </div>
+    <label class="search-cat">${icon('filter')}<select id="search-category">
+      <option value="" ${state.searchCategory ? '' : 'selected'}>全部动物</option>
+      ${categories.map(name => `<option value="${esc(name)}" ${state.searchCategory === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+    </select></label>
+    <div class="search-scroll">${searchScrollHTML()}</div>
+  </section>`;
+}
+
+// ===== 媒体缓存 =====
+// 会话级内存 blob 缓存：切页时图片不再重新从网络加载；刷新页面内存自动清空，
+// 超过 TTL 的条目也会定期清理。视频体积大且已有 HTTP 缓存（不可变），不进入内存缓存，
+// 预览依赖缩略图（poster）+ 浏览器 HTTP 缓存。
+const mediaCache = new Map(); // url -> { blobUrl, fetchedAt }
+const MEDIA_CACHE_TTL = 30 * 60 * 1000; // 30 分钟
+
+async function warmMedia(url) {
+  if (!url || !url.startsWith('/media/')) return;
+  const entry = mediaCache.get(url);
+  if (entry && entry.fetchedAt > Date.now() - MEDIA_CACHE_TTL) return;
+  mediaCache.set(url, { blobUrl: url, fetchedAt: Date.now() });
+  try {
+    const blob = await (await fetch(url)).blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const current = mediaCache.get(url);
+    if (current) {
+      if (current.blobUrl !== url) URL.revokeObjectURL(current.blobUrl);
+      current.blobUrl = blobUrl;
+    }
+    // 页面中已渲染的同 URL 图片替换为 blob，避免再次网络加载。
+    for (const img of document.querySelectorAll(`img[src="${url}"], video[poster="${url}"]`)) {
+      if (img.tagName === 'IMG') img.src = blobUrl;
+      else img.poster = blobUrl;
+    }
+  } catch {
+    mediaCache.set(url, { blobUrl: url, fetchedAt: Date.now() });
+  }
+}
+
+function warmRenderedMedia(root = main) {
+  const seen = new Set();
+  for (const el of root.querySelectorAll('img[src^="/media/"], video[poster^="/media/"]')) {
+    const src = el.getAttribute('src') || el.getAttribute('poster');
+    if (!src || seen.has(src)) continue;
+    seen.add(src);
+    warmMedia(src);
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [url, entry] of mediaCache) {
+    if (entry.fetchedAt <= now - MEDIA_CACHE_TTL) {
+      if (entry.blobUrl !== url) URL.revokeObjectURL(entry.blobUrl);
+      mediaCache.delete(url);
+    }
+  }
+}, 60_000);
+
+let lastTab = '';
+
 function render() {
   const active = selectedTab();
+  const prevTab = lastTab;
+  lastTab = active;
   for (const tab of document.querySelectorAll('[data-tab]')) {
     if (tab.dataset.tab === active) tab.setAttribute('aria-current','page');
     else tab.removeAttribute('aria-current');
@@ -789,7 +1220,7 @@ function render() {
   const search = document.querySelector('#animal-search')?.value ?? '';
   // 探索页地图容器跨渲染保留，避免反复重建地图引擎。
   const preserved = main.querySelector('.map-host[data-map=explore]');
-  main.innerHTML = active === 'animals' ? animalsPage() : active === 'discover' ? discoverPage() : active === 'mine' ? minePage() : active === 'events' ? eventsPage() : active === 'person' ? personPage() : home();
+  main.innerHTML = active === 'animals' ? animalsPage() : active === 'discover' ? discoverPage() : active === 'mine' ? minePage() : active === 'events' ? eventsPage() : active === 'person' ? personPage() : active === 'search' ? searchPage() : home();
   if (preserved) {
     const slot = main.querySelector('.map-slot');
     if (slot) slot.replaceChildren(preserved);
@@ -800,7 +1231,7 @@ function render() {
     exploreMap?.resize?.();
     renderSightings(exploreMap, filteredVisits(), {
       selectedArea: state.area,
-      tracks: state.species ? trackPoints(filteredVisits()) : [],
+      tracks: [],
       pinBuilder: pinElement,
     });
   }
@@ -809,6 +1240,18 @@ function render() {
     searchBox.value = search;
     filterAnimals(search);
   }
+  if (active === 'search') {
+    const input = document.querySelector('#search-input');
+    if (input) {
+      setupSearchObserver();
+      // 进入搜索页时自动聚焦搜索框（移动端会自动弹出键盘）；上滑页面收起键盘后再次点击仍会重新聚焦。
+      if (prevTab !== 'search') requestAnimationFrame(() => input.focus());
+    }
+  }
+  if (active === 'discover') setupDiscoverObserver();
+  if (active === 'home') measureTagFilter();
+  // 预热页面中的媒体：已缓存的直接换 blob URL，未缓存的在后台抓取。
+  warmRenderedMedia();
 }
 
 function filterAnimals(text) {
@@ -886,7 +1329,7 @@ async function logout() {
   state.nickname = '';
   state.avatar = '';
   state.admin = false;
-  state.reviewer = false;
+  state.coreAdmin = false;
   state.me = undefined;
   state.bookmarks = [];
   state.events = null;
@@ -988,7 +1431,10 @@ function showAnimal(animal) {
   showDialog(animal.name, `
     ${picture(animal.photo, animal.name, 'profile-photo')}
     <div class="profile-facts">
-      <p><strong>类别和物种</strong>　${esc(animal.category)} · ${esc(animal.species || '待确认')}</p>
+      <p><strong>类别</strong>　${esc(animal.category)}</p>
+      <p><strong>标签</strong>　${(animal.tags || []).length ? animal.tags.map(tag => esc(tag)).join('、') : '暂无标签'}</p>
+      <p><strong>性别</strong>　${esc(animal.gender || '未知')}</p>
+      <p><strong>健康状况</strong>　${esc(animal.health || '待补充')}</p>
       <p><strong>外观特征</strong>　${esc(animal.features || '待补充')}</p>
       <p><strong>性格</strong>　${esc(animal.personality || '待观察')}</p>
       <p><strong>喜好</strong>　${esc(animal.likes || '待观察')}</p>
@@ -1014,14 +1460,22 @@ function showVisit(visit) {
   if (!visit) return;
   const animal = findAnimal(visit.animal_id);
   const title = isEvent(visit) ? visit.kind : (animal?.name || visit.species || visit.category);
+  const tags = visit.tags || [];
+  const pending = state.edits?.some(edit => edit.observation_id === visit.id && edit.status === 'pending');
+  const editLine = isEvent(visit) || visit.demo || !state.signedIn ? '' : pending
+    ? '<p class="hint">你的修改申请正在等待管理员审核。</p>'
+    : button(visit.mine || visit.editable ? '修改这条记录' : '申请修改这条记录', 'edit', 'visit-edit', 'outline', visit.id);
+  const adminDelete = !isEvent(visit) && !visit.demo && state.admin ? button('删除记录', 'close', 'admin-remove-observation', 'outline', visit.id) : '';
   showDialog(title, `
     ${visitAttachment(visit, title)}
     <div class="profile-facts"><p>${formatMark(visitFormat(visit))}</p><p><strong>地点</strong>　${esc(findArea(visit.area)?.name)}</p>
       <p><strong>时间</strong>　${formatDate(visit.observed_at)}</p>
       <p><strong>观察类型</strong>　${esc(visit.kind)}</p>
-      <p><strong>动物</strong>　${esc(visit.category)}${sightingSpecies(visit) ? ' · ' + esc(sightingSpecies(visit)) : ''}</p>
+      <p><strong>动物</strong>　${esc(visit.category)}${sightingTag(visit) ? ' · ' + esc(sightingTag(visit)) : ''}</p>
+      <p><strong>标签</strong>　${tags.length ? tags.map(tag => esc(tag)).join('、') : '暂无标签'}</p>
       <p><strong>观察备注</strong>　${esc(visit.note || '暂无备注')}</p></div>
     ${animal ? button('查看动物档案','book','animal','primary',animal.id) : ''}
+    ${editLine || adminDelete ? `<div class="visit-actions">${editLine}${adminDelete}</div>` : ''}
   `, visit.demo ? '示例观察' : '校园观察');
 }
 
@@ -1029,12 +1483,28 @@ function showEdit(animal) {
   if (!animal?.editable) return;
   showDialog('编辑动物档案', `<form class="form" id="edit-profile" data-id="${esc(animal.id)}">
     <label class="field"><span>名称</span><input name="name" value="${esc(animal.name)}" required maxlength="40"></label>
-    <label class="field"><span>物种（选填）</span><input name="species" value="${esc(animal.species)}" maxlength="60" list="edit-species"><datalist id="edit-species">${options(speciesFor(animal.category).map(name => [name,name]))}</datalist></label>
+    <div class="field tag-field">
+      <span>标签（选填，可多选）</span>
+      <div class="tag-chips" id="tag-chips"></div>
+      <div class="tag-add-row"><input id="tag-input" maxlength="30" placeholder="新增自定义标签"><button type="button" class="button outline" data-action="tag-add">添加</button></div>
+      <p class="hint" id="tag-hint"></p>
+    </div>
+    <label class="field"><span>性别</span><select name="gender">
+      <option value="" ${animal.gender ? '' : 'selected'}>未知</option>
+      <option value="公" ${animal.gender === '公' ? 'selected' : ''}>公</option>
+      <option value="母" ${animal.gender === '母' ? 'selected' : ''}>母</option>
+      ${animal.gender && !['公','母'].includes(animal.gender) ? `<option value="${esc(animal.gender)}" selected>${esc(animal.gender)}</option>` : ''}
+    </select></label>
+    <label class="field"><span>健康状况（选填）</span><input name="health" value="${esc(animal.health)}" maxlength="200" placeholder="例如：已绝育，暂无疾病"></label>
     <label class="field"><span>外观特征</span><input name="features" value="${esc(animal.features)}" maxlength="180"></label>
     <label class="field"><span>性格</span><textarea name="personality" maxlength="140">${esc(animal.personality)}</textarea></label>
     <label class="field"><span>喜好</span><textarea name="likes" maxlength="140">${esc(animal.likes)}</textarea></label>
     <p class="error" role="alert" hidden></p><div class="form-actions"><button class="button primary">保存档案</button></div>
   </form>`);
+  const form = document.querySelector('#edit-profile');
+  tagsOf(form).selected = [...(animal.tags || [])];
+  tagsOf(form).category = animal.category;
+  renderTagChips(form);
 }
 
 function localDateInput() {
@@ -1048,6 +1518,19 @@ function showRecord(preselected, mode = 'observation') {
   if (!state.signedIn) return showLogin();
   const selected = findAnimal(preselected);
   formState = { id: randomId(), photo:'', format:incident || create ? 'photo' : 'text', imageVersion:0, pending:false };
+  const tagField = incident ? '' : `<div class="field tag-field">
+    <span id="tag-label">标签（选填，可多选）</span>
+    <div class="tag-chips" id="tag-chips"></div>
+    <div class="tag-add-row"><input id="tag-input" maxlength="30" placeholder="新增自定义标签，例如：橘猫"><button type="button" class="button outline" data-action="tag-add">添加</button></div>
+    <p class="hint" id="tag-hint"></p>
+  </div>`;
+  const newAnimalProfile = `<div class="field-pair" id="new-animal-profile" hidden>
+    <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
+    <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育"></label>
+    <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
+    <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
+    <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
+  </div>`;
   showDialog(incident ? '记录特殊事件' : create ? '新增动物' : '记录校园观察', `<form class="form" id="record-form" data-mode="${mode}">
     ${incident ? `<div class="event-notice inline-notice"><h3>提交前请阅读</h3>${eventStatements}</div>
     <label class="checkline"><input name="eventConsent" type="checkbox" required>我已阅读说明，并按目击事实提交。</label>` : ''}
@@ -1076,7 +1559,7 @@ function showRecord(preselected, mode = 'observation') {
       </div>
       <input type="file" id="media-file" hidden>
       <video id="live-video" class="av-preview" autoplay playsinline muted hidden aria-label="录像预览"></video>
-      <video id="preview-video" class="av-preview" controls playsinline hidden aria-label="待提交视频"></video>
+      <video id="preview-video" class="av-preview" controls playsinline preload="auto" hidden aria-label="待提交视频"></video>
       <audio id="preview-audio" class="av-preview" controls hidden aria-label="待提交录音"></audio>
       <p class="hint" id="media-status" role="status"></p>
       <label class="checkline" id="media-consent-row" hidden><input name="mediaConsent" type="checkbox">我确认文件可公开展示，且不含可识别的个人影像、声音或定位信息。</label>
@@ -1095,25 +1578,31 @@ function showRecord(preselected, mode = 'observation') {
     `}
     <div class="field-pair">
       <label class="field"><span>动物类别</span><select name="category" ${create ? 'required' : ''}>${options([[create ? '' : '待确认',create ? '请选择类别' : '待确认'], ...categoryNames().filter(name => name !== '待确认').map(category => [category,category]),['__custom','新增类别…']])}</select></label>
-      <label class="field"><span>物种（选填）</span><input name="species" maxlength="60" list="species-options" placeholder="选择或输入物种"><datalist id="species-options"></datalist></label>
+      ${incident ? `<label class="field"><span>物种（选填）</span><input name="species" maxlength="60" list="species-options" placeholder="选择或输入物种"><datalist id="species-options"></datalist></label>` : ''}
     </div>
     <label class="field" id="custom-category" hidden><span>新类别名称</span><input name="customCategory" maxlength="30" placeholder="例如：松鼠"></label>
-    ${incident ? '' : `<label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
-    `}
     ${!incident && !create ? `<fieldset><legend>关联动物档案</legend>
       <div class="match-options">
         <label><input type="radio" name="matchMode" value="unknown" checked>暂不确定个体，只保存观察</label>
         <label><input type="radio" name="matchMode" value="existing">确认是已记录的动物</label>
         <label><input type="radio" name="matchMode" value="new">遇到新个体，提交时建立档案</label>
       </div>
-      <label class="field" id="existing-animal" hidden><span>选择档案</span><select name="animalId">${options([['','请选择档案'],...state.animals.map(animal => [animal.id, animal.name + ' · ' + animal.category + (animal.demo ? '（示例）' : '')])])}</select></label>
+      <label class="field" id="existing-animal" hidden><span>选择档案</span><select name="animalId">${options([['','请选择档案']])}</select></label>
       <label class="field" id="new-animal" hidden><span>动物昵称（选填）</span><input name="name" maxlength="40" placeholder="例如：橘子"></label>
+      ${newAnimalProfile}
     </fieldset>
     ` : ''}
+    ${tagField}
     ${create ? `<div class="field-pair">
+      <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
+      <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育，暂无疾病"></label>
+    </div>
+    <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
+    <div class="field-pair">
       <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
       <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
     </div>` : `<label class="field"><span id="observation-note-label">${incident ? '目击情况（选填）' : '观察文字'}</span><textarea name="note" maxlength="400" ${incident ? '' : 'required'} placeholder="${incident ? '请只填写你实际看到的情况' : '它在做什么？'}"></textarea></label>`}
+    ${incident ? `<label class="field"><span>联系方式（选填）</span><input name="contact" maxlength="80" placeholder="例如：微信、邮箱或电话，仅提交者本人与管理员可见"></label>` : ''}
     <p class="error" role="alert" hidden></p>
     <div class="form-actions"><button type="button" class="button outline" data-action="close">取消</button><button class="button primary" type="submit">${incident ? '提交事件' : create ? '建立档案' : '发布观察'}</button></div>
   </form>`, create ? '先建立档案，之后可为这只动物补充目击记录。' : '');
@@ -1130,14 +1619,17 @@ function showRecord(preselected, mode = 'observation') {
   }
   if (selected) {
     form.elements.matchMode.value = 'existing';
-    form.elements.animalId.value = selected.id;
     form.elements.category.value = selected.category;
-    form.elements.species.value = selected.species;
-    form.elements.features.value = selected.features;
-    updateMatch(form);
+    if (form.elements.species) form.elements.species.value = selected.species;
   }
   if (incident) form.elements.category.value = '鸟类';
   updateCategory(form);
+  if (selected) {
+    // 等类别过滤后的档案下拉重建完成后，再选中档案并锁定标签。
+    form.elements.animalId.value = selected.id;
+    updateMatch(form);
+  }
+  renderTagChips(form);
 }
 
 function updateMatch(form) {
@@ -1145,13 +1637,102 @@ function updateMatch(form) {
   form.querySelector('#existing-animal').hidden = mode !== 'existing';
   form.elements.animalId.required = mode === 'existing';
   form.querySelector('#new-animal').hidden = mode !== 'new';
+  const profile = form.querySelector('#new-animal-profile');
+  if (profile) profile.hidden = mode !== 'new';
+  // 选定「已记录的动物」后，标签栏固定为该档案的标签，不得增加或删改。
+  const tags = tagsOf(form);
+  if (mode === 'existing' && form.elements.animalId.value) {
+    tags.locked = (findAnimal(form.elements.animalId.value)?.tags || []).slice();
+  } else {
+    tags.locked = null;
+  }
+  renderTagChips(form);
 }
 
 function updateCategory(form) {
-  const custom = form.elements.category.value === '__custom';
+  const categorySelect = form.elements.category;
+  if (!categorySelect) return;
+  const custom = categorySelect.value === '__custom';
   form.querySelector('#custom-category').hidden = !custom;
   form.elements.customCategory.required = custom;
-  form.querySelector('#species-options').innerHTML = options(speciesFor(custom ? form.elements.customCategory.value : form.elements.category.value).map(name => [name,name]));
+  const speciesOptions = form.querySelector('#species-options');
+  if (speciesOptions) speciesOptions.innerHTML = options(speciesFor(custom ? form.elements.customCategory.value : categorySelect.value).map(name => [name,name]));
+  const effective = custom ? (form.elements.customCategory.value.trim() || '__custom') : categorySelect.value;
+  tagsOf(form).category = effective;
+  // 已记录动物下拉只显示当前类别的档案；类别变化时清掉不再匹配的选择。
+  const animalSelect = form.querySelector('#existing-animal select');
+  if (animalSelect) {
+    const current = animalSelect.value;
+    const matching = state.animals.filter(animal => animal.category === effective);
+    animalSelect.innerHTML = options([['', '请选择档案'], ...matching.map(animal => [animal.id, animal.name + (animal.demo ? '（示例）' : '')])]);
+    if (current && !matching.some(animal => animal.id === current)) {
+      animalSelect.value = '';
+      tagsOf(form).locked = null;
+    }
+  }
+  renderTagChips(form);
+}
+
+function renderTagChips(form) {
+  const container = form.querySelector('#tag-chips');
+  if (!container) return;
+  const tags = tagsOf(form);
+  const locked = Array.isArray(tags.locked);
+  const category = tags.category || '';
+  const source = locked ? tags.locked : tags.selected;
+  const selected = new Set(source);
+  const known = locked ? source
+    : (category && category !== '待确认' && category !== '__custom' ? tagPoolFor(category, source) : []);
+  container.innerHTML = known.length
+    ? known.map(tag => `<button type="button" class="tag-chip" data-action="tag-toggle" data-value="${esc(tag)}" aria-pressed="${selected.has(tag)}"${locked ? ' disabled' : ''}>${esc(tag)}</button>`).join('')
+    : `<span class="hint">${locked ? '该档案暂无标签。' : '暂无预设标签，可在下方添加自定义标签。'}</span>`;
+  const addRow = form.querySelector('.tag-add-row');
+  const hint = form.querySelector('#tag-hint');
+  if (addRow) addRow.hidden = locked;
+  if (hint) {
+    hint.hidden = locked;
+    if (!locked) hint.textContent = category && category !== '待确认' && category !== '__custom'
+      ? `标签按「${category}」类别区分，可多选或添加自定义标签。`
+      : '请先选择动物类别，再选择标签。';
+  }
+  const label = form.querySelector('#tag-label');
+  if (label) label.textContent = locked ? '标签（来自动物档案，不可修改）' : '标签（选填，可多选）';
+}
+
+// 每个表单独立保存标签选择（记录表单、修改表单、档案编辑表单各不干扰）。
+function tagsOf(form) {
+  if (!form._tags) form._tags = { selected: [], category: '' };
+  return form._tags;
+}
+
+function toggleTag(form, tag) {
+  const tags = tagsOf(form);
+  const set = new Set(tags.selected);
+  if (set.has(tag)) set.delete(tag);
+  else {
+    if (set.size >= 12) return notify('最多选择 12 个标签。');
+    set.add(tag);
+  }
+  tags.selected = [...set];
+  renderTagChips(form);
+}
+
+function addTag(form) {
+  const input = form.querySelector('#tag-input');
+  const value = (input?.value || '').trim().slice(0, 30);
+  if (!value) return;
+  const tags = tagsOf(form);
+  const set = new Set(tags.selected);
+  if (!set.has(value) && set.size >= 12) return notify('最多选择 12 个标签。');
+  set.add(value);
+  tags.selected = [...set];
+  input.value = '';
+  renderTagChips(form);
+}
+
+function localDateTime(value) {
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
 function updateArea(form) {
@@ -1165,6 +1746,77 @@ function updateAreaCustom(form) {
   const custom = !!spot?.custom;
   form.querySelector('#custom-area').hidden = !custom;
   form.elements.customArea.required = custom;
+}
+
+// 修改观察记录：本人或管理员直接修改，他人提交修改申请。
+// 仅允许修改时间、地点、动物标签、关联的动物档案和观察文字。
+function showEditVisit(visit) {
+  if (!state.signedIn) return showLogin();
+  if (!visit || visit.demo || isEvent(visit)) return;
+  const direct = visit.mine || visit.editable;
+  const animal = findAnimal(visit.animal_id);
+  const info = findArea(visit.area);
+  formState = { id: randomId(), photo: '', format: 'edit', imageVersion: 0, pending: false, editId: visit.id };
+  const noteRequired = visitFormat(visit) === 'text';
+  showDialog(direct ? '修改这条记录' : '申请修改这条记录', `<form class="form" id="record-form" data-mode="edit" data-id="${esc(visit.id)}">
+    <p class="hint">仅可修改时间、地点、动物标签、关联的动物档案和观察文字，照片与记录方式不可修改。</p>
+    <label class="field"><span>观察时间</span><input type="datetime-local" name="observedAt" value="${localDateTime(visit.observed_at)}" required></label>
+    <div class="field-pair">
+      <label class="field"><span>校园区域</span><select name="region" required>${options([['','请选择区域'],...regions.map(region => [region.id,region.name])])}</select></label>
+      <label class="field"><span>具体地点</span><select name="area" required>${options([['','请选择地点'],...(regionOf('upper')?.spots || []).map(spot => [spot.id,spot.name])])}</select></label>
+    </div>
+    <label class="field" id="custom-area" hidden><span>自行填写地点</span><input name="customArea" maxlength="20" placeholder="例如：上园健身房"></label>
+    <div class="upload-actions">${button('使用当前位置','target','locate')}</div>
+    <p id="location-status" class="hint" role="status">浏览器会请求定位授权，记录中仅保存你确认的区域。选择「其它地点」可自行填写。</p>
+    <fieldset><legend>关联动物档案（动物类别：${esc(visit.category)}）</legend>
+      <div class="match-options">
+        <label><input type="radio" name="matchMode" value="unknown" checked>暂不确定个体，只保存观察</label>
+        <label><input type="radio" name="matchMode" value="existing">确认是已记录的动物</label>
+        <label><input type="radio" name="matchMode" value="new">遇到新个体，提交时建立档案</label>
+      </div>
+      <label class="field" id="existing-animal" hidden><span>选择档案</span><select name="animalId">${options([['','请选择档案'],...state.animals.filter(animal => animal.category === visit.category).map(animal => [animal.id, animal.name + (animal.demo ? '（示例）' : '')])])}</select></label>
+      <label class="field" id="new-animal" hidden><span>动物昵称（选填）</span><input name="name" maxlength="40" placeholder="例如：橘子"></label>
+      <div class="field-pair" id="new-animal-profile" hidden>
+        <label class="field"><span>性别</span><select name="gender">${options(genderOptions)}</select></label>
+        <label class="field"><span>健康状况（选填）</span><input name="health" maxlength="200" placeholder="例如：已绝育"></label>
+        <label class="field"><span>外观特征（选填）</span><input name="features" maxlength="180" placeholder="例如：白色下巴，橘色虎斑"></label>
+        <label class="field"><span>性格（选填）</span><input name="personality" maxlength="140"></label>
+        <label class="field"><span>喜好（选填）</span><input name="likes" maxlength="140"></label>
+      </div>
+    </fieldset>
+    <div class="field tag-field">
+      <span id="tag-label">标签（选填，可多选）</span>
+      <div class="tag-chips" id="tag-chips"></div>
+      <div class="tag-add-row"><input id="tag-input" maxlength="30" placeholder="新增自定义标签"><button type="button" class="button outline" data-action="tag-add">添加</button></div>
+      <p class="hint" id="tag-hint"></p>
+    </div>
+    <label class="field"><span>观察文字${noteRequired ? '' : '（选填）'}</span><textarea name="note" maxlength="400" ${noteRequired ? 'required' : ''} placeholder="它在做什么？">${esc(visit.note)}</textarea></label>
+    <p class="error" role="alert" hidden></p>
+    <div class="form-actions"><button type="button" class="button outline" data-action="close">取消</button><button class="button primary" type="submit">${direct ? '确认修改' : '申请修改'}</button></div>
+  </form>`, direct ? '修改后立即生效。' : '提交后由管理员审核，通过后生效。');
+
+  const form = document.querySelector('#record-form');
+  tagsOf(form).selected = [...(visit.tags || [])];
+  tagsOf(form).category = visit.category;
+  const regionId = info.region || 'other';
+  form.elements.region.value = regionId;
+  updateArea(form);
+  if (info.custom) {
+    const customSpot = (regionOf(regionId)?.spots || []).find(spot => spot.custom);
+    if (customSpot) form.elements.area.value = customSpot.id;
+    form.elements.customArea.value = info.name;
+  } else {
+    form.elements.area.value = areaKey(visit.area) || visit.area;
+  }
+  updateAreaCustom(form);
+  if (animal) {
+    form.elements.matchMode.value = 'existing';
+    form.elements.animalId.value = animal.id;
+  } else if (visit.animal_id) {
+    form.elements.matchMode.value = 'unknown';
+  }
+  updateMatch(form);
+  renderTagChips(form);
 }
 
 async function preparePhoto(file, limit = 1200) {
@@ -1291,6 +1943,33 @@ function setObservationFormat(form) {
   form.querySelector('#observation-note-label').textContent = format === 'text' ? '观察文字' : '活动情况（选填）';
 }
 
+// 从视频截取首帧作为缩略图（上传视频时生成，供发现页/详情页做 poster 预览）。
+function captureVideoPoster(url) {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = dataUrl => { if (!settled) { settled = true; resolve(dataUrl); } };
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = url;
+    video.onloadeddata = () => { try { video.currentTime = Math.min(0.1, video.duration || 0.1); } catch { done(''); } };
+    video.onseeked = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(video.videoWidth || 640, 640);
+        canvas.height = Math.max(1, Math.round((video.videoHeight || 360) * canvas.width / (video.videoWidth || 640)));
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        done(canvas.toDataURL('image/jpeg', 0.65));
+      } catch {
+        done('');
+      }
+    };
+    video.onerror = () => done('');
+    setTimeout(() => done(''), 5000);
+  });
+}
+
 function setAttachment(form,file) {
   const session = formState;
   const status = form.querySelector('#media-status');
@@ -1298,6 +1977,7 @@ function setAttachment(form,file) {
   if (session.mediaUrl) URL.revokeObjectURL(session.mediaUrl);
   session.mediaUrl = '';
   session.file = null;
+  session.thumb = '';
   for (const player of form.querySelectorAll('.av-preview')) {
     player.hidden = true;
     player.removeAttribute('src');
@@ -1330,6 +2010,12 @@ function setAttachment(form,file) {
   consent.hidden = false;
   form.elements.mediaConsent.required = true;
   status.textContent = file.name || '录制已完成。';
+  if (session.format === 'video') {
+    // 后台截取首帧，提交时作为缩略图一起上传。
+    captureVideoPoster(session.mediaUrl).then(dataUrl => {
+      if (formState === session) session.thumb = dataUrl;
+    });
+  }
 }
 
 function stopCapture(session, discard = false) {
@@ -1437,12 +2123,33 @@ async function saveObservation(form) {
   try {
     const incident = form.dataset.mode === 'incident';
     const create = form.dataset.mode === 'animal';
+    if (form.dataset.mode === 'edit') {
+      const matchMode = fields.matchMode === 'existing' ? 'existing' : fields.matchMode;
+      if (matchMode === 'existing' && !fields.animalId) return formError(form, '请选择关联的动物档案。');
+      const result = await api('observations/edit', {
+        id: form.dataset.id,
+        observedAt: fields.observedAt ? new Date(fields.observedAt).toISOString() : undefined,
+        area,
+        tags: Array.isArray(tagsOf(form).locked) ? tagsOf(form).locked : tagsOf(form).selected,
+        note: fields.note,
+        match: matchMode,
+        animalId: matchMode === 'existing' ? fields.animalId : '',
+        name: fields.name, gender: fields.gender, health: fields.health,
+        features: fields.features, personality: fields.personality, likes: fields.likes,
+      });
+      if (modal.open && formState === session) modal.close();
+      await refresh();
+      notify(result.pending ? '修改申请已提交，等待管理员审核。' : '记录已修改。');
+      return;
+    }
     const record = {
       id:session.id, area, kind:incident ? fields.kind : kinds[0], category, species:fields.species, features:fields.features,
       match, name:fields.name, note:fields.note, photo:session.photo, photoConsent:!!fields.photoConsent,
       observedAt:fields.observedAt ? new Date(fields.observedAt).toISOString() : undefined,
       eventConsent:!!fields.eventConsent, personality:fields.personality, likes:fields.likes,
       mediaConsent:!!fields.mediaConsent, format:fields.format,
+      gender:fields.gender, health:fields.health, tags: Array.isArray(tagsOf(form).locked) ? tagsOf(form).locked : tagsOf(form).selected,
+      thumb: session.thumb || '', contact: fields.contact,
     };
     let body = record;
     if (session.file) {
@@ -1462,7 +2169,6 @@ async function saveObservation(form) {
     } else {
       state.area = chosen.custom ? '' : fields.area;
       state.filter = '';
-      state.species = '';
       state.allVisits = false;
       location.hash = 'home';
       await refresh();
@@ -1479,7 +2185,7 @@ async function saveProfile(form) {
   const submit = form.querySelector('button');
   submit.disabled = true;
   try {
-    await api('profile', {id:form.dataset.id, ...Object.fromEntries(new FormData(form))});
+    await api('profile', {id:form.dataset.id, ...Object.fromEntries(new FormData(form)), tags: tagsOf(form).selected});
     await refresh();
     if (form.isConnected) showAnimal(findAnimal(form.dataset.id));
     notify('动物档案已更新。');
@@ -1530,11 +2236,50 @@ function placeFloatingMap() {
 }
 
 document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+loadSearchHistory();
+// 记录弹窗是否由指针操作打开：关闭后清除焦点恢复产生的 focus-visible 边框。
+let dialogPointerOpened = false;
+// 视频首帧与可拖拽修复：
+// 注意：媒体事件（loadeddata/loadedmetadata）不冒泡，必须用捕获阶段监听才能拦截到。
+// 1) 元数据加载后把播放位置挪到 0.01s，让浏览器渲染第一帧（否则预览/详情里是一片黑）；
+// 2) MediaRecorder 录制的 webm 时长可能为 Infinity（无法拖进度），用跳转大时间戳的方式修复。
+document.addEventListener('loadeddata', event => {
+  const video = event.target;
+  if (video.tagName !== 'VIDEO' || video.currentTime !== 0) return;
+  try { video.currentTime = 0.01; } catch {}
+}, true);
+document.addEventListener('loadedmetadata', event => {
+  const video = event.target;
+  if (video.tagName !== 'VIDEO' || Number.isFinite(video.duration)) return;
+  try {
+    video.currentTime = 1e101;
+    video.ontimeupdate = () => {
+      video.ontimeupdate = null;
+      try { video.currentTime = 0.01; } catch {}
+    };
+  } catch {}
+}, true);
+
+// 搜索页：上滑历史记录/结果列表时收起键盘（再次点击搜索框会重新聚焦弹出）。
+document.addEventListener('touchmove', event => {
+  if (selectedTab() !== 'search') return;
+  const input = document.querySelector('#search-input');
+  if (input && document.activeElement === input && event.target.closest('.search-scroll')) input.blur();
+}, { passive: true });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !plusMenu.hidden) closePlusMenu();
+  if (event.key === 'Enter' && event.target.id === 'search-input') {
+    commitSearch();
+    event.target.blur();
+  }
+});
 document.addEventListener('click', event => {
   const trigger = event.target.closest('[data-action]');
+  // 加号菜单打开时，点击屏幕任意位置都会收起；点加号本身交给 toggle 处理。
+  if (!plusMenu.hidden && trigger?.dataset.action !== 'plus-menu') closePlusMenu();
   if (!trigger) return;
   const { action, value } = trigger.dataset;
-  if (action !== 'plus-menu') closePlusMenu();
+  dialogPointerOpened = true;
   switch (action) {
     case 'record': showRecord(value); break;
     case 'permission': requestPermission(value, trigger); break;
@@ -1549,11 +2294,43 @@ document.addEventListener('click', event => {
     case 'achievements-expand': state.achievementsExpanded = !state.achievementsExpanded; render(); break;
     case 'admin-review': showEventReview(); break;
     case 'admin-events': showAdminEvents(); break;
-    case 'admin-reviewers': showAdminReviewers(); break;
+    case 'admin-users': showAdminUsers(); break;
+    case 'admin-edit-review': showAdminEditReview(); break;
+    case 'admin-edit-approve': decideEdit('approve', value, trigger); break;
+    case 'admin-edit-reject': decideEdit('reject', value, trigger); break;
     case 'admin-remove-event': removeAdminEvent(value, trigger); break;
+    case 'admin-remove-observation': removeObservation(value, trigger); break;
     case 'admin-role': setUserRole(value, trigger); break;
+    case 'visit-edit': showEditVisit(state.visits.find(visit => visit.id === value)); break;
+    case 'search': location.hash = '#search'; break;
+    case 'search-back': if (history.length > 1) history.back(); else location.hash = '#home'; break;
+    case 'search-go': commitSearch(); break;
+    case 'search-clear': {
+      const input = document.querySelector('#search-input');
+      if (input) input.value = '';
+      state.searchQuery = '';
+      state.searchMatches = null;
+      state.searchPage = 1;
+      render();
+      document.querySelector('#search-input')?.focus();
+      break;
+    }
+    case 'search-history': state.searchQuery = value; runSearch(); rememberSearch(value); render(); break;
+    case 'search-history-del': removeSearchHistory(value); render(); break;
+    case 'search-history-clear': {
+      if (!state.searchHistory.length || window.confirm('确定清空全部搜索历史？')) {
+        state.searchHistory = [];
+        saveSearchHistory();
+        render();
+      }
+      break;
+    }
+    case 'tag-toggle': toggleTag(trigger.closest('form'), value); break;
+    case 'tag-add': addTag(trigger.closest('form')); break;
     case 'close': modal.close(); break;
-    case 'filter': state.filter = value; state.species = ''; state.area = ''; state.allVisits = false; render(); break;
+    case 'filter': state.filter = value; state.area = ''; state.allVisits = false; render(); break;
+    case 'tag-filter': state.tagFilter = value; state.area = ''; state.allVisits = false; render(); break;
+    case 'tag-filter-toggle': state.tagsExpanded = !state.tagsExpanded; measureTagFilter(); break;
     case 'new-animal': showRecord('', 'animal'); break;
     case 'profile-point': showVisit(state.visits.find(visit => visit.id === trigger.dataset.visit)); break;
     case 'event-record': showRecord('', 'incident'); break;
@@ -1587,17 +2364,15 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('input', event => {
   if (event.target.id === 'animal-search') filterAnimals(event.target.value);
+  if (event.target.id === 'search-input') onSearchInput();
 });
 document.addEventListener('change', event => {
   const field = event.target;
   if (field.id === 'avatar-file') { setAvatar(field.files[0], field.form); return; }
   if (field.id === 'account-avatar-file') { setAccountAvatar(field.files[0], field.form); return; }
-  if (field.id === 'map-species') {
-    state.species = field.value;
-    state.area = '';
-    state.allVisits = false;
-    render();
-    document.querySelector('#map-species')?.focus({preventScroll:true});
+  if (field.id === 'search-category') {
+    state.searchCategory = field.value;
+    if (state.searchQuery.trim()) { runSearch(); updateSearchDOM(); }
     return;
   }
   const form = field.closest('#record-form');
@@ -1606,6 +2381,7 @@ document.addEventListener('change', event => {
   if (field.name === 'format') { setObservationFormat(form); return; }
   if (field.type === 'file') { setPhoto(form, field.files[0]); field.value = ''; }
   if (field.name === 'matchMode') { formState.autoChoice = true; updateMatch(form); }
+  if (field.name === 'animalId') updateMatch(form);
   if (field.name === 'category' || field.name === 'customCategory') updateCategory(form);
   if (field.name === 'region') updateArea(form);
   if (field.name === 'area') updateAreaCustom(form);
@@ -1672,6 +2448,13 @@ document.addEventListener('submit', event => {
 });
 modal.addEventListener('close', () => {
   if (profileMap) { destroyMap(profileMap); profileMap = null; }
+  // 弹窗由点击打开时，关闭后浏览器会把焦点还给页面元素并可能带上 focus-visible 边框，这里清除。
+  requestAnimationFrame(() => {
+    if (!dialogPointerOpened) return;
+    dialogPointerOpened = false;
+    const active = document.activeElement;
+    if (active && active !== document.body && main.contains(active) && active.matches(':focus-visible')) active.blur();
+  });
   if (!formState) return;
   stopCapture(formState,true);
   if (formState.mediaUrl) URL.revokeObjectURL(formState.mediaUrl);
@@ -1687,6 +2470,9 @@ window.addEventListener('hashchange', () => {
   if (selectedTab() === 'person') { loadPerson(); window.scrollTo(0,0); return; }
   render();
   window.scrollTo(0, 0);
+});
+window.addEventListener('resize', () => {
+  if (selectedTab() === 'home') measureTagFilter();
 });
 render();
 refresh();
